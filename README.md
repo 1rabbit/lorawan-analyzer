@@ -1,6 +1,6 @@
 # LoRaWAN Analyzer
 
-Real-time LoRaWAN traffic analyzer for ChirpStack. Captures uplinks, downlinks, join requests, and TX acknowledgements via MQTT, stores everything in Postgres + TimescaleDB, and serves a web dashboard for monitoring and analysis.
+Real-time LoRaWAN traffic analyzer. Works with any LoRaWAN gateway on any LNS (ChirpStack, TTN, Helium, etc.) — ChirpStack unlocks additional application-level enrichment. Captures uplinks, downlinks, join requests, and TX acknowledgements via MQTT, stores everything in Postgres + TimescaleDB, and serves a web dashboard for monitoring and analysis.
 
 ![Dashboard](assets/dashboard.png)
 
