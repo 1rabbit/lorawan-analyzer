@@ -1,6 +1,6 @@
 /* Base */
 body {
-  background-color: #180e0a;
+  background-color: #000000;
 }
 
 /* Custom scrollbar */
@@ -126,7 +126,7 @@ body {
   display: flex;
   align-items: center;
   gap: 2px;
-  background: rgba(24, 14, 10, 0.9);
+  background: rgba(0, 0, 0, 0.9);
   padding-left: 4px;
 }
 
@@ -621,7 +621,7 @@ body {
 
 .modal-content {
   position: relative;
-  background: #1a1210;
+  background: #0d0d0d;
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 8px;
   width: 90%;
@@ -791,7 +791,7 @@ body {
 /* Header search inputs */
 #search-input,
 #device-search {
-  background: #180e0a;
+  background: #000000;
   color: rgba(255, 255, 255, 0.8);
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 4px;
@@ -817,7 +817,7 @@ body {
 #group-filter,
 #device-filter-mode,
 #sort-select {
-  background: #180e0a;
+  background: #000000;
   color: rgba(255, 255, 255, 0.7);
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 4px;
@@ -847,7 +847,7 @@ body {
 #group-filter option,
 #device-filter-mode option,
 #sort-select option {
-  background: #180e0a;
+  background: #000000;
   color: rgba(255, 255, 255, 0.85);
 }
 
@@ -922,7 +922,7 @@ body {
 }
 
 .ol-popup-content {
-  background: rgba(24, 14, 10, 0.95);
+  background: rgba(0, 0, 0, 0.95);
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 8px;
   padding: 12px 16px;
@@ -1011,19 +1011,19 @@ body {
 /* OL Dark Theme Overrides */
 .ol-zoom .ol-zoom-in,
 .ol-zoom .ol-zoom-out {
-  background: rgba(24, 14, 10, 0.8);
+  background: rgba(0, 0, 0, 0.8);
   color: rgba(255, 255, 255, 0.8);
   border: 1px solid rgba(255, 255, 255, 0.15);
 }
 
 .ol-zoom .ol-zoom-in:hover,
 .ol-zoom .ol-zoom-out:hover {
-  background: rgba(24, 14, 10, 0.95);
+  background: rgba(0, 0, 0, 0.95);
   color: white;
 }
 
 .ol-attribution {
-  background: rgba(24, 14, 10, 0.7) !important;
+  background: rgba(0, 0, 0, 0.7) !important;
 }
 
 .ol-attribution a {
@@ -1031,7 +1031,7 @@ body {
 }
 
 .ol-attribution button {
-  background: rgba(24, 14, 10, 0.8) !important;
+  background: rgba(0, 0, 0, 0.8) !important;
   color: rgba(255, 255, 255, 0.7) !important;
 }
 
@@ -1042,7 +1042,7 @@ body {
 }
 
 .ol-expand button {
-  background: rgba(24, 14, 10, 0.8) !important;
+  background: rgba(0, 0, 0, 0.8) !important;
   color: rgba(255, 255, 255, 0.8) !important;
   border: 1px solid rgba(255, 255, 255, 0.15);
   cursor: pointer;
@@ -1053,7 +1053,7 @@ body {
 }
 
 .ol-expand button:hover {
-  background: rgba(24, 14, 10, 0.95) !important;
+  background: rgba(0, 0, 0, 0.95) !important;
   color: white !important;
 }
 
@@ -1072,7 +1072,7 @@ body.map-expanded {
   border: none;
   border-radius: 0;
   padding: 0;
-  background: #180e0a;
+  background: #000000;
   display: flex;
   flex-direction: column;
 }
