@@ -9,6 +9,9 @@ export function initPostgres(config: PostgresConfig): ReturnType<typeof postgres
     idle_timeout: 30,
     connect_timeout: 30,
     onnotice: () => {},
+    // The default (about 5 MB) sends the aggregates over a week to disk: measured
+    // 5.2 s against 3.0 s for the distinct frames of 7 days
+    connection: { work_mem: '64MB' },
   });
   return sql;
 }

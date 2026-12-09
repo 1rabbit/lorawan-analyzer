@@ -417,8 +417,9 @@ document.getElementById('device-filter-mode').value = filterMode;
   connectWebSocket();
 })();
 
-// Auto-refresh every 30s
+// Auto-refresh every 30s, only while the tab is shown
 setInterval(async () => {
+  if (document.hidden) return;
   const prev = allGateways.slice();
   await loadGateways();
   if (currentView === 'devices') { devicesLoaded = false; await loadDevices(); renderGrid(); return; }

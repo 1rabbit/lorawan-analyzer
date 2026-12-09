@@ -163,6 +163,21 @@ export async function insertPacket(packet: ParsedPacket): Promise<void> {
 // Gateway Queries
 // ============================================
 
+// A gateway row is written when something changed, or once a minute to move last_seen.
+// Every packet used to cost a SELECT and an UPSERT here.
+const GATEWAY_TOUCH_INTERVAL_MS = 60_000;
+
+type GatewayMeta = {
+  name: string | null;
+  alias: string | null;
+  group_name: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  lastWrite: number;
+};
+
+const gatewayMetaCache = new Map<string, GatewayMeta>();
+
 export async function upsertGateway(
   gatewayId: string,
   name: string | null = null,
@@ -170,43 +185,51 @@ export async function upsertGateway(
   alias: string | null = null,
   groupName: string | null = null
 ): Promise<void> {
-  const sql = getDb();
-  const now = new Date();
+  const lat = location?.latitude ?? null;
+  const lng = location?.longitude ?? null;
+  const nowMs = Date.now();
 
-  const existing = await sql<Array<{
-    first_seen: Date;
+  const cached = gatewayMetaCache.get(gatewayId);
+  if (cached) {
+    const unchanged =
+      (name === null || name === cached.name) &&
+      (alias === null || alias === cached.alias) &&
+      (groupName === null || groupName === cached.group_name) &&
+      (lat === null || lat === cached.latitude) &&
+      (lng === null || lng === cached.longitude);
+    if (unchanged && nowMs - cached.lastWrite < GATEWAY_TOUCH_INTERVAL_MS) return;
+    // Taken now, so the packets that arrive while this write runs do not write too
+    cached.lastWrite = nowMs;
+  }
+
+  const sql = getDb();
+  const now = new Date(nowMs);
+
+  // A null value keeps what the row already has
+  const rows = await sql<Array<{
     name: string | null;
     alias: string | null;
     group_name: string | null;
     latitude: number | null;
     longitude: number | null;
   }>>`
-    SELECT first_seen, name, alias, group_name, latitude, longitude
-    FROM gateways WHERE gateway_id = ${gatewayId}
-  `;
-
-  const row = existing[0];
-  const gwName = name ?? row?.name ?? null;
-  const gwAlias = alias ?? row?.alias ?? null;
-  const gwGroup = groupName ?? row?.group_name ?? null;
-  const lat = location?.latitude ?? row?.latitude ?? null;
-  const lng = location?.longitude ?? row?.longitude ?? null;
-  const firstSeen = row?.first_seen ?? now;
-
-  await sql`
     INSERT INTO gateways (gateway_id, name, alias, group_name, first_seen, last_seen, latitude, longitude)
-    VALUES (${gatewayId}, ${gwName}, ${gwAlias}, ${gwGroup}, ${firstSeen}, ${now}, ${lat}, ${lng})
+    VALUES (${gatewayId}, ${name}, ${alias}, ${groupName}, ${now}, ${now}, ${lat}, ${lng})
     ON CONFLICT (gateway_id) DO UPDATE SET
-      name       = EXCLUDED.name,
-      alias      = EXCLUDED.alias,
-      group_name = EXCLUDED.group_name,
+      name       = COALESCE(EXCLUDED.name, gateways.name),
+      alias      = COALESCE(EXCLUDED.alias, gateways.alias),
+      group_name = COALESCE(EXCLUDED.group_name, gateways.group_name),
       last_seen  = EXCLUDED.last_seen,
-      latitude   = EXCLUDED.latitude,
-      longitude  = EXCLUDED.longitude
+      latitude   = COALESCE(EXCLUDED.latitude, gateways.latitude),
+      longitude  = COALESCE(EXCLUDED.longitude, gateways.longitude)
+    RETURNING name, alias, group_name, latitude, longitude
   `;
+
+  const row = rows[0];
+  gatewayMetaCache.set(gatewayId, { ...row, lastWrite: nowMs });
 
   // Keep in-memory cache in sync for live broadcast
-  updateGatewayCache(gatewayId, gwName, gwAlias, gwGroup);
+  updateGatewayCache(gatewayId, row.name, row.alias, row.group_name);
 }
 
 export async function getGateways(hours: number = 24): Promise<GatewayStats[]> {
@@ -248,13 +271,14 @@ export async function getGateways(hours: number = 24): Promise<GatewayStats[]> {
       gateway_id: string;
       unique_devices: string;
     }>>`
-      SELECT
-        gateway_id,
-        COUNT(DISTINCT dev_addr) AS unique_devices
-      FROM packets
-      WHERE packet_type = 'data'
-        AND dev_addr IS NOT NULL
-        AND timestamp > NOW() - make_interval(hours => ${hours})
+      SELECT gateway_id, COUNT(*) AS unique_devices
+      FROM (
+        SELECT DISTINCT gateway_id, dev_addr
+        FROM packets
+        WHERE packet_type = 'data'
+          AND dev_addr IS NOT NULL
+          AND timestamp > NOW() - make_interval(hours => ${hours})
+      ) d
       GROUP BY gateway_id
     `
   ]);
@@ -310,12 +334,16 @@ export async function getGatewayById(gatewayId: string): Promise<GatewayStats | 
     total_airtime_ms: string;
   }>>`
     SELECT
-      COUNT(*) AS packet_count,
-      COUNT(DISTINCT dev_addr) AS unique_devices,
-      SUM(airtime_us) / 1000 AS total_airtime_ms
-    FROM packets
-    WHERE gateway_id = ${gatewayId}
-      AND timestamp > NOW() - INTERVAL '24 hours'
+      COALESCE(SUM(packet_count), 0) AS packet_count,
+      COUNT(dev_addr) AS unique_devices,
+      COALESCE(SUM(airtime_us), 0) / 1000 AS total_airtime_ms
+    FROM (
+      SELECT dev_addr, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
+      FROM packets
+      WHERE gateway_id = ${gatewayId}
+        AND timestamp > NOW() - INTERVAL '24 hours'
+      GROUP BY dev_addr
+    ) d
   `;
   const stats = statsRows[0] ?? { packet_count: '0', unique_devices: '0', total_airtime_ms: '0' };
 
@@ -345,12 +373,16 @@ export async function getGatewayOperators(gatewayId: string, hours: number = 24)
   }>>`
     SELECT
       operator,
-      COUNT(*) AS packet_count,
-      COUNT(DISTINCT dev_addr) AS unique_devices,
+      SUM(packet_count) AS packet_count,
+      COUNT(dev_addr) AS unique_devices,
       SUM(airtime_us) / 1000 AS total_airtime_ms
-    FROM packets
-    WHERE gateway_id = ${gatewayId}
-      AND timestamp > NOW() - make_interval(hours => ${hours})
+    FROM (
+      SELECT operator, dev_addr, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
+      FROM packets
+      WHERE gateway_id = ${gatewayId}
+        AND timestamp > NOW() - make_interval(hours => ${hours})
+      GROUP BY operator, dev_addr
+    ) d
     GROUP BY operator
     ORDER BY packet_count DESC
   `;
@@ -390,69 +422,83 @@ export async function getGatewayDevices(
 }>> {
   const sql = getDb();
 
-  const gwFilterRaw = buildGatewayFilterSql('', gatewayId, groupName);
-  const gwFilterP = buildGatewayFilterSql('p', gatewayId, groupName);
-  const devFilterRaw = buildDeviceFilterSql(deviceFilter);
-  const devFilterP   = buildDeviceFilterSql(deviceFilter);
+  const gwFilter = buildGatewayFilterSql('', gatewayId, groupName);
+  const devFilter = buildDeviceFilterSql(deviceFilter);
 
   const rssiHaving: string[] = [];
-  if (rssiMin !== undefined) rssiHaving.push(`AVG(p.rssi) >= ${rssiMin}`);
-  if (rssiMax !== undefined) rssiHaving.push(`AVG(p.rssi) <= ${rssiMax}`);
+  if (rssiMin !== undefined) rssiHaving.push(`AVG(rssi) >= ${rssiMin}`);
+  if (rssiMax !== undefined) rssiHaving.push(`AVG(rssi) <= ${rssiMax}`);
   const havingClause = rssiHaving.length > 0 ? `HAVING ${rssiHaving.join(' AND ')}` : '';
 
+  // No sort over the raw packets (it was two passes and a window): hash aggregates only,
+  // which Postgres runs in parallel. The missed frames of a session are the holes in its
+  // FCnt range, counted on the distinct frames (a frame heard by several gateways counts
+  // once). A session that wraps the 16-bit counter is counted as two halves.
   const rows = await sql.unsafe(`
-    WITH fcnt_gaps AS (
+    WITH stats AS (
       SELECT
         dev_addr,
-        f_cnt,
-        LAG(f_cnt) OVER (PARTITION BY dev_addr, COALESCE(session_id, '') ORDER BY timestamp) AS prev_fcnt
+        MIN(operator) AS operator,
+        COUNT(*) AS packet_count,
+        MAX(timestamp) AS last_seen,
+        MIN(timestamp) AS first_seen,
+        AVG(rssi) AS avg_rssi,
+        MIN(rssi) AS min_rssi,
+        MAX(rssi) AS max_rssi,
+        AVG(snr) AS avg_snr,
+        MIN(snr) AS min_snr,
+        MAX(snr) AS max_snr,
+        MIN(spreading_factor) AS min_sf,
+        MAX(spreading_factor) AS max_sf
+      FROM packets
+      WHERE packet_type = 'data'
+        AND timestamp > NOW() - make_interval(hours => ${hours})
+        ${gwFilter}
+        ${devFilter}
+      GROUP BY dev_addr
+      ${havingClause}
+      ORDER BY packet_count DESC
+      LIMIT ${limit}
+    ),
+    frames AS (
+      SELECT DISTINCT dev_addr, COALESCE(session_id, '') AS sid, f_cnt
       FROM packets
       WHERE packet_type = 'data'
         AND f_cnt IS NOT NULL
         AND timestamp > NOW() - make_interval(hours => ${hours})
-        ${gwFilterRaw}
-        ${devFilterRaw}
+        ${gwFilter}
+        ${devFilter}
     ),
-    loss_stats AS (
+    sessions AS (
       SELECT
         dev_addr,
-        SUM(CASE WHEN prev_fcnt IS NOT NULL AND f_cnt > prev_fcnt AND f_cnt - prev_fcnt > 1
-            THEN f_cnt - prev_fcnt - 1 ELSE 0 END) AS missed
-      FROM fcnt_gaps
-      GROUP BY dev_addr
+        CASE WHEN MIN(f_cnt) < 50 AND MAX(f_cnt) >= 65525 THEN
+          COALESCE(MAX(f_cnt) FILTER (WHERE f_cnt >= 32768) - MIN(f_cnt) FILTER (WHERE f_cnt >= 32768) + 1
+                   - COUNT(*) FILTER (WHERE f_cnt >= 32768), 0)
+          + COALESCE(MAX(f_cnt) FILTER (WHERE f_cnt < 32768) - MIN(f_cnt) FILTER (WHERE f_cnt < 32768) + 1
+                     - COUNT(*) FILTER (WHERE f_cnt < 32768), 0)
+        ELSE MAX(f_cnt) - MIN(f_cnt) + 1 - COUNT(*) END AS missed
+      FROM frames
+      GROUP BY dev_addr, sid
+    ),
+    loss AS (
+      SELECT dev_addr, SUM(missed) AS missed FROM sessions GROUP BY dev_addr
     )
     SELECT
-      p.dev_addr,
-      MIN(p.operator) AS operator,
-      COUNT(*) AS packet_count,
-      MAX(p.timestamp) AS last_seen,
-      AVG(p.rssi) AS avg_rssi,
-      MIN(p.rssi) AS min_rssi,
-      MAX(p.rssi) AS max_rssi,
-      AVG(p.snr) AS avg_snr,
-      MIN(p.snr) AS min_snr,
-      MAX(p.snr) AS max_snr,
-      MIN(p.spreading_factor) AS min_sf,
-      MAX(p.spreading_factor) AS max_sf,
-      CASE WHEN COUNT(*) > 1
-        THEN (EXTRACT(EPOCH FROM MAX(p.timestamp)) - EXTRACT(EPOCH FROM MIN(p.timestamp))) / (COUNT(*) - 1)
+      s.dev_addr, s.operator, s.packet_count, s.last_seen,
+      s.avg_rssi, s.min_rssi, s.max_rssi, s.avg_snr, s.min_snr, s.max_snr, s.min_sf, s.max_sf,
+      CASE WHEN s.packet_count > 1
+        THEN EXTRACT(EPOCH FROM (s.last_seen - s.first_seen)) / (s.packet_count - 1)
         ELSE 0
       END AS avg_interval_s,
       COALESCE(l.missed, 0) AS missed_packets,
-      CASE WHEN COUNT(*) + COALESCE(l.missed, 0) > 0
-        THEN COALESCE(l.missed, 0) * 100.0 / (COUNT(*) + COALESCE(l.missed, 0))
+      CASE WHEN s.packet_count + COALESCE(l.missed, 0) > 0
+        THEN COALESCE(l.missed, 0) * 100.0 / (s.packet_count + COALESCE(l.missed, 0))
         ELSE 0
       END AS loss_percent
-    FROM packets p
-    LEFT JOIN loss_stats l ON p.dev_addr = l.dev_addr
-    WHERE p.packet_type = 'data'
-      AND p.timestamp > NOW() - make_interval(hours => ${hours})
-      ${gwFilterP}
-      ${devFilterP}
-    GROUP BY p.dev_addr, l.missed
-    ${havingClause}
-    ORDER BY packet_count DESC
-    LIMIT ${limit}
+    FROM stats s
+    LEFT JOIN loss l ON l.dev_addr = s.dev_addr
+    ORDER BY s.packet_count DESC
   `);
 
   return rows.map((r: Record<string, unknown>) => ({
@@ -808,13 +854,17 @@ export async function getGatewayOperatorsWithDeviceCounts(
   const rows = await sql.unsafe(`
     SELECT
       operator,
-      COUNT(DISTINCT dev_addr) AS device_count,
-      COUNT(*) AS packet_count,
+      COUNT(dev_addr) AS device_count,
+      SUM(packet_count) AS packet_count,
       SUM(airtime_us) / 1000 AS airtime_ms
-    FROM packets
-    WHERE timestamp > NOW() - make_interval(hours => ${hours})
-      AND packet_type = 'data'
-      ${gwFilter}
+    FROM (
+      SELECT operator, dev_addr, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
+      FROM packets
+      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+        AND packet_type = 'data'
+        ${gwFilter}
+      GROUP BY operator, dev_addr
+    ) d
     GROUP BY operator
     ORDER BY packet_count DESC
   `) as Array<Record<string, unknown>>;
@@ -930,19 +980,21 @@ export async function getDeviceFCntTimeline(
     f_cnt: number;
     gap: boolean;
   }>>`
+    WITH frames AS (
+      -- One point per frame: a frame heard by several gateways was sent once per gateway
+      SELECT COALESCE(session_id, '') AS sid, f_cnt, MIN(timestamp) AS timestamp
+      FROM packets
+      WHERE dev_addr = ${devAddr}
+        AND packet_type = 'data'
+        AND f_cnt IS NOT NULL
+        AND timestamp > NOW() - make_interval(hours => ${hours})
+      GROUP BY 1, 2
+    )
     SELECT
       timestamp,
       f_cnt,
-      CASE WHEN f_cnt IS NOT NULL
-        AND LAG(f_cnt) OVER (PARTITION BY COALESCE(session_id, '') ORDER BY timestamp) IS NOT NULL
-        AND f_cnt - LAG(f_cnt) OVER (PARTITION BY COALESCE(session_id, '') ORDER BY timestamp) > 1
-        THEN TRUE ELSE FALSE
-      END AS gap
-    FROM packets
-    WHERE dev_addr = ${devAddr}
-      AND packet_type = 'data'
-      AND f_cnt IS NOT NULL
-      AND timestamp > NOW() - make_interval(hours => ${hours})
+      COALESCE(f_cnt - LAG(f_cnt) OVER (PARTITION BY sid ORDER BY timestamp) > 1, FALSE) AS gap
+    FROM frames
     ORDER BY timestamp
   `;
 
@@ -1029,7 +1081,7 @@ export async function getDeviceDistributions(
 ): Promise<{ sf: DistributionItem[]; frequency: DistributionItem[] }> {
   const sql = getDb();
 
-  const sfRows = await sql<Array<{ key: string; value: string; count: string }>>`
+  const sfQuery = sql<Array<{ key: string; value: string; count: string }>>`
     SELECT
       spreading_factor::text AS key,
       spreading_factor AS value,
@@ -1044,7 +1096,7 @@ export async function getDeviceDistributions(
     ORDER BY spreading_factor
   `;
 
-  const freqRows = await sql<Array<{ key: string; value: string; count: string }>>`
+  const freqQuery = sql<Array<{ key: string; value: string; count: string }>>`
     SELECT
       frequency::text AS key,
       frequency AS value,
@@ -1057,6 +1109,7 @@ export async function getDeviceDistributions(
     GROUP BY frequency
     ORDER BY frequency
   `;
+  const [sfRows, freqRows] = await Promise.all([sfQuery, freqQuery]);
 
   return {
     sf: sfRows.map(r => ({ key: r.key, value: Number(r.value), count: Number(r.count) })),
@@ -1472,12 +1525,15 @@ export async function getSummaryStats(
           ${gwFilter}
       `),
       sql.unsafe(`
-        SELECT COUNT(DISTINCT dev_addr) AS unique_devices
-        FROM packets
-        WHERE packet_type = 'data'
-          AND dev_addr IS NOT NULL
-          AND timestamp > NOW() - make_interval(hours => ${hours})
-          ${gwFilter}
+        SELECT COUNT(*) AS unique_devices
+        FROM (
+          SELECT DISTINCT dev_addr
+          FROM packets
+          WHERE packet_type = 'data'
+            AND dev_addr IS NOT NULL
+            AND timestamp > NOW() - make_interval(hours => ${hours})
+            ${gwFilter}
+        ) d
       `),
     ]);
     const agg = (aggRows as Array<Record<string, unknown>>)[0];
@@ -1493,13 +1549,17 @@ export async function getSummaryStats(
 
   const rows = await sql.unsafe(`
     SELECT
-      COUNT(*) AS total_packets,
-      COUNT(DISTINCT dev_addr) AS unique_devices,
+      SUM(packet_count) AS total_packets,
+      COUNT(dev_addr) AS unique_devices,
       SUM(airtime_us) / 1000 AS total_airtime_ms
-    FROM packets
-    WHERE timestamp > NOW() - make_interval(hours => ${hours})
-      ${gwFilter}
-      ${deviceFilterSql}
+    FROM (
+      SELECT dev_addr, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
+      FROM packets
+      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+        ${gwFilter}
+        ${deviceFilterSql}
+      GROUP BY dev_addr
+    ) d
   `);
 
   const r = (rows as Array<Record<string, unknown>>)[0];
@@ -1537,12 +1597,15 @@ export async function getOperatorStats(
         ORDER BY packet_count DESC
       `),
       sql.unsafe(`
-        SELECT operator, COUNT(DISTINCT dev_addr) AS unique_devices
-        FROM packets
-        WHERE packet_type = 'data'
-          AND dev_addr IS NOT NULL
-          AND timestamp > NOW() - make_interval(hours => ${hours})
-          ${gwFilter}
+        SELECT operator, COUNT(*) AS unique_devices
+        FROM (
+          SELECT DISTINCT operator, dev_addr
+          FROM packets
+          WHERE packet_type = 'data'
+            AND dev_addr IS NOT NULL
+            AND timestamp > NOW() - make_interval(hours => ${hours})
+            ${gwFilter}
+        ) d
         GROUP BY operator
       `),
     ]);
@@ -1562,14 +1625,18 @@ export async function getOperatorStats(
   const rows = await sql.unsafe(`
     SELECT
       operator,
-      COUNT(*) AS packet_count,
-      COUNT(DISTINCT dev_addr) AS unique_devices,
+      SUM(packet_count) AS packet_count,
+      COUNT(dev_addr) AS unique_devices,
       SUM(airtime_us) / 1000 AS total_airtime_ms
-    FROM packets
-    WHERE timestamp > NOW() - make_interval(hours => ${hours})
-      AND packet_type = 'data'
-      ${gwFilter}
-      ${deviceFilterSql}
+    FROM (
+      SELECT operator, dev_addr, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
+      FROM packets
+      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+        AND packet_type = 'data'
+        ${gwFilter}
+        ${deviceFilterSql}
+      GROUP BY operator, dev_addr
+    ) d
     GROUP BY operator
     ORDER BY packet_count DESC
   `);
@@ -1790,17 +1857,66 @@ async function flushCsPacketBuffer(): Promise<void> {
   }
 }
 
+// cs_devices: one row per device and per flush, in place of one UPSERT per uplink
+type CsDeviceRow = {
+  dev_eui: string;
+  dev_addr: string | null;
+  device_name: string;
+  application_id: string;
+  application_name: string | null;
+  last_seen: Date;
+  packet_count: number;
+};
+
+let csDeviceBuffer = new Map<string, CsDeviceRow>();
+
+function bufferCsDevice(row: CsDeviceRow): void {
+  const pending = csDeviceBuffer.get(row.dev_eui);
+  if (!pending) {
+    csDeviceBuffer.set(row.dev_eui, row);
+  } else if (row.last_seen >= pending.last_seen) {
+    csDeviceBuffer.set(row.dev_eui, { ...row, packet_count: pending.packet_count + row.packet_count });
+  } else {
+    pending.packet_count += row.packet_count;
+  }
+}
+
+async function flushCsDeviceBuffer(): Promise<void> {
+  if (csDeviceBuffer.size === 0) return;
+
+  const batch = [...csDeviceBuffer.values()];
+  csDeviceBuffer = new Map();
+
+  const sql = getDb();
+  try {
+    await sql`
+      INSERT INTO cs_devices ${sql(batch)}
+      ON CONFLICT (dev_eui) DO UPDATE SET
+        dev_addr         = EXCLUDED.dev_addr,
+        device_name      = EXCLUDED.device_name,
+        application_id   = EXCLUDED.application_id,
+        application_name = EXCLUDED.application_name,
+        last_seen        = EXCLUDED.last_seen,
+        packet_count     = cs_devices.packet_count + EXCLUDED.packet_count
+    `;
+  } catch (err) {
+    console.error(`Failed to flush ${batch.length} CS devices to Postgres:`, err);
+    for (const row of batch) bufferCsDevice(row);
+  }
+}
+
 function scheduleCsFlush(): void {
   if (!csFlushTimer) {
     csFlushTimer = setTimeout(() => {
       csFlushTimer = null;
-      flushCsPacketBuffer().catch(err => console.error('CS packet buffer flush error:', err));
+      flushCsPackets().catch(err => console.error('CS packet buffer flush error:', err));
     }, FLUSH_INTERVAL_MS);
   }
 }
 
 export async function flushCsPackets(): Promise<void> {
   await flushCsPacketBuffer();
+  await flushCsDeviceBuffer();
 }
 
 export async function insertCsPacket(event: ChirpStackUplinkEvent): Promise<void> {
@@ -1835,18 +1951,16 @@ export async function insertCsPacket(event: ChirpStackUplinkEvent): Promise<void
 }
 
 export async function upsertCsDevice(event: ChirpStackUplinkEvent): Promise<void> {
-  const sql = getDb();
-  await sql`
-    INSERT INTO cs_devices (dev_eui, dev_addr, device_name, application_id, application_name, last_seen, packet_count)
-    VALUES (${event.devEui}, ${event.devAddr ?? null}, ${event.deviceName}, ${event.applicationId}, ${event.applicationName ?? null}, ${event.timestamp}, 1)
-    ON CONFLICT (dev_eui) DO UPDATE SET
-      dev_addr         = EXCLUDED.dev_addr,
-      device_name      = EXCLUDED.device_name,
-      application_id   = EXCLUDED.application_id,
-      application_name = EXCLUDED.application_name,
-      last_seen        = EXCLUDED.last_seen,
-      packet_count     = cs_devices.packet_count + 1
-  `;
+  bufferCsDevice({
+    dev_eui: event.devEui,
+    dev_addr: event.devAddr ?? null,
+    device_name: event.deviceName,
+    application_id: event.applicationId,
+    application_name: event.applicationName ?? null,
+    last_seen: event.timestamp,
+    packet_count: 1,
+  });
+  scheduleCsFlush();
 }
 
 // ============================================
@@ -1980,12 +2094,16 @@ export async function getCsSummaryStats(
 
   const rows = await sql.unsafe(`
     SELECT
-      COUNT(*) AS total_packets,
-      COUNT(DISTINCT dev_eui) AS unique_devices,
+      SUM(packet_count) AS total_packets,
+      COUNT(*) AS unique_devices,
       SUM(airtime_us) / 1000 AS total_airtime_ms
-    FROM cs_packets
-    WHERE timestamp > NOW() - make_interval(hours => ${hours})
-    ${gwFilter}
+    FROM (
+      SELECT dev_eui, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
+      FROM cs_packets
+      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+      ${gwFilter}
+      GROUP BY dev_eui
+    ) d
   `) as Array<Record<string, unknown>>;
 
   const r = rows[0];
@@ -2009,12 +2127,16 @@ export async function getCsOperatorStats(
   const rows = await sql.unsafe(`
     SELECT
       operator,
-      COUNT(*) AS packet_count,
-      COUNT(DISTINCT dev_eui) AS unique_devices,
+      SUM(packet_count) AS packet_count,
+      COUNT(*) AS unique_devices,
       SUM(airtime_us) / 1000 AS total_airtime_ms
-    FROM cs_packets
-    WHERE timestamp > NOW() - make_interval(hours => ${hours})
-    ${gwFilter}
+    FROM (
+      SELECT operator, dev_eui, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
+      FROM cs_packets
+      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+      ${gwFilter}
+      GROUP BY operator, dev_eui
+    ) d
     GROUP BY operator
     ORDER BY packet_count DESC
   `) as Array<Record<string, unknown>>;
@@ -2191,7 +2313,8 @@ export async function getCsSFDistribution(
 
 export async function getCsRecentPackets(
   limit: number = 100,
-  gatewayId?: string | null
+  gatewayId?: string | null,
+  devEui?: string | null
 ): Promise<Array<{
   timestamp: string;
   dev_eui: string;
@@ -2215,6 +2338,7 @@ export async function getCsRecentPackets(
   const gwFilter = (gatewayId && gatewayId !== 'all')
     ? `AND dev_addr IN (SELECT DISTINCT dev_addr FROM packets WHERE gateway_id = '${gatewayId.replace(/'/g, "''")}' AND timestamp > NOW() - INTERVAL '24 hours')`
     : '';
+  const devEuiFilter = devEui ? `AND dev_eui = '${devEui.toUpperCase().replace(/'/g, "''")}'` : '';
 
   const rows = await sql.unsafe(`
     SELECT
@@ -2224,6 +2348,7 @@ export async function getCsRecentPackets(
     FROM cs_packets
     WHERE 1=1
     ${gwFilter}
+    ${devEuiFilter}
     ORDER BY timestamp DESC
     LIMIT ${limit}
   `) as Array<Record<string, unknown>>;
@@ -2376,7 +2501,7 @@ export async function getCsDeviceDistributions(
 ): Promise<{ sf: DistributionItem[]; frequency: DistributionItem[] }> {
   const sql = getDb();
 
-  const sfRows = await sql<Array<{ key: string; value: string; count: string }>>`
+  const sfQuery = sql<Array<{ key: string; value: string; count: string }>>`
     SELECT
       spreading_factor::text AS key,
       spreading_factor AS value,
@@ -2389,7 +2514,7 @@ export async function getCsDeviceDistributions(
     ORDER BY spreading_factor
   `;
 
-  const freqRows = await sql<Array<{ key: string; value: string; count: string }>>`
+  const freqQuery = sql<Array<{ key: string; value: string; count: string }>>`
     SELECT
       frequency::text AS key,
       frequency AS value,
@@ -2400,6 +2525,7 @@ export async function getCsDeviceDistributions(
     GROUP BY frequency
     ORDER BY frequency
   `;
+  const [sfRows, freqRows] = await Promise.all([sfQuery, freqQuery]);
 
   return {
     sf: sfRows.map(r => ({ key: r.key, value: Number(r.value), count: Number(r.count) })),

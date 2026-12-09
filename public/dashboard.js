@@ -228,8 +228,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     loadAllData();
   });
 
-  // Auto-refresh every 30 seconds
-  setInterval(loadAllData, 30000);
+  // Auto-refresh every 30 seconds, only while the tab is shown; back on it, refresh at once
+  let lastRefresh = Date.now();
+  const refresh = () => { lastRefresh = Date.now(); loadAllData(); };
+  setInterval(() => { if (!document.hidden) refresh(); }, 30000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && Date.now() - lastRefresh > 30000) refresh();
+  });
 
   updateNavLinks();
 });

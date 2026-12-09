@@ -10,6 +10,7 @@ import { statsRoutes } from './stats.js';
 import { operatorRoutes } from './operators.js';
 import { configRoutes, setMyDeviceRanges, setOperatorColors } from './config.js';
 import { addLiveClient, startLiveBroadcast, broadcastCsUplink } from '../websocket/live.js';
+import { registerApiCache } from './cache.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -27,6 +28,9 @@ export async function startApi(config: ApiConfig, myDevices: MyDeviceRange[] = [
 
   // Register WebSocket support
   await fastify.register(fastifyWebsocket);
+
+  // Short cache and gzip of the API answers (hooks on the root: they apply to every route)
+  registerApiCache(fastify);
 
   // Serve static files
   await fastify.register(fastifyStatic, {

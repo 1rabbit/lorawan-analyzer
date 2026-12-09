@@ -228,8 +228,8 @@ export async function deviceRoutes(fastify: FastifyInstance): Promise<void> {
     Querystring: { hours?: string; limit?: string };
   }>('/api/cs-devices/:deveui/packets', async (request) => {
     const limit = parseInt(request.query.limit ?? '200', 10);
-    const packets = await getCsRecentPackets(limit, null);
-    // Filter to this device
-    return { packets: packets.filter(p => p.dev_eui === request.params.deveui.toUpperCase()) };
+    // Asked for this device: it used to take the last packets of all devices, then filter
+    const packets = await getCsRecentPackets(limit, null, request.params.deveui);
+    return { packets };
   });
 }
