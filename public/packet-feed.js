@@ -404,9 +404,36 @@
     return { getTypeFilter: () => ({ ...typeFilter }) };
   };
 
+  // The live page gives the whole list again at every packet, several times a second:
+  // the 500 rows are drawn at most four times a second, and not at all while the tab
+  // is hidden (drawn once when it comes back).
+  const RENDER_INTERVAL_MS = 250;
+  let lastRender = 0;
+  let renderTimer = null;
+  let renderPending = false;
+
+  function renderNow() {
+    renderTimer = null;
+    renderPending = false;
+    lastRender = performance.now();
+    renderFeed();
+  }
+
+  function requestRender() {
+    if (document.hidden) { renderPending = true; return; }
+    if (renderTimer) return;
+    const wait = RENDER_INTERVAL_MS - (performance.now() - lastRender);
+    if (wait <= 0) renderNow();
+    else renderTimer = setTimeout(renderNow, wait);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && renderPending) requestRender();
+  });
+
   window.setPacketFeedData = function (newPackets) {
     packets = newPackets;
-    renderFeed();
+    requestRender();
   };
 
   window.renderPacketFeed = function () {

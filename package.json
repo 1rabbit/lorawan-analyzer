@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "esbuild src/index.ts --bundle --platform=node --target=node20 --outfile=dist/index.js --format=esm --external:postgres --external:mqtt --external:@fastify/websocket --external:@fastify/static --external:fastify --external:toml --external:@chirpstack/chirpstack-api",
+    "build:css": "npx --yes tailwindcss@3.4.17 -c tailwind.config.cjs -i tailwind.in.css -o public/tailwind.css --minify",
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts"
   },
