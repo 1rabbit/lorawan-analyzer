@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { gzip } from 'node:zlib';
+import { gzip, createGzip } from 'node:zlib';
+import { pipeline, type Readable } from 'node:stream';
 import { promisify } from 'node:util';
 
 // Short-lived cache of the read-only API answers, and gzip of the JSON.
@@ -46,6 +47,13 @@ function ttlMs(url: string): number {
   if (hours <= 1) return 5_000;
   if (hours <= 24) return 20_000;
   return 120_000;
+}
+
+// The static files (scripts, styles, pages) leave as streams: gzipped on the way
+const COMPRESSIBLE_STATIC = /^(text\/|application\/(javascript|json)|image\/svg)/;
+
+function isStream(payload: unknown): payload is Readable {
+  return typeof payload === 'object' && payload !== null && typeof (payload as Readable).pipe === 'function';
 }
 
 function acceptsGzip(request: FastifyRequest): boolean {
@@ -109,6 +117,21 @@ export function registerApiCache(fastify: FastifyInstance): void {
 
   fastify.addHook('onSend', async (request, reply, payload) => {
     if (served.has(request)) return payload;
+    if (!request.url.startsWith('/api/')) {
+      if (
+        isStream(payload) && reply.statusCode === 200 && acceptsGzip(request) &&
+        !reply.hasHeader('content-encoding') &&
+        COMPRESSIBLE_STATIC.test(String(reply.getHeader('content-type') ?? ''))
+      ) {
+        reply.header('content-encoding', 'gzip');
+        reply.header('vary', 'Accept-Encoding');
+        reply.removeHeader('content-length');
+        const gz = createGzip();
+        pipeline(payload, gz, () => {});
+        return gz;
+      }
+      return payload;
+    }
     if (!request.url.startsWith('/api/') || typeof payload !== 'string') {
       done(request);
       return payload;

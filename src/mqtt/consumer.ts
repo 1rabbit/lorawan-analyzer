@@ -384,7 +384,8 @@ function parseChirpStackUplinkEvent(frame: Record<string, unknown>): ChirpStackU
 
     return {
       devEui: devEui.toUpperCase(),
-      devAddr: (frame.devAddr as string | undefined) ?? null,
+      // In uppercase, like the DevAddr of the gateway packets it is matched with
+      devAddr: (frame.devAddr as string | undefined)?.toUpperCase() ?? null,
       deviceName: (deviceInfo.deviceName as string) ?? '',
       applicationId: (deviceInfo.applicationId as string) ?? '',
       applicationName: (deviceInfo.applicationName as string | undefined) ?? null,

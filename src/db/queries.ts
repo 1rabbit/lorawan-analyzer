@@ -42,28 +42,97 @@ function buildGatewayFilterSql(tableAlias: string, gatewayId?: string | null, gr
   return '';
 }
 
-// Build a raw SQL string fragment for device address filtering.
-// Uses the dev_addr_uint32() helper function created in migrations.
-function buildDeviceFilterSql(filter?: DeviceFilter): string {
-  if (!filter) return '';
+// A DevAddr prefix is a range of addresses, and a DevAddr is stored as 8 uppercase hex
+// digits: in byte order the text compares like the number. This replaced
+// dev_addr_uint32(), which decoded the address four times per row and per prefix
+// (2.3 s against 0.5 s for a filtered week).
+function devAddrRangeSql(col: string, r: { prefix: number; mask: number }): string {
+  const hex = (n: number) => (n >>> 0).toString(16).toUpperCase().padStart(8, '0');
+  return `(${col} COLLATE "C" BETWEEN '${hex(r.prefix)}' AND '${hex(r.prefix | ~r.mask)}')`;
+}
 
+// The conditions on dev_addr alone, for rows that are all data packets
+function buildDevAddrConditions(filter?: DeviceFilter, alias: string = ''): string[] {
+  if (!filter) return [];
+  const col = alias ? `${alias}.dev_addr` : 'dev_addr';
   const conditions: string[] = [];
-
   if (filter.include && filter.include.length > 0) {
-    const includeConditions = filter.include.map((r) =>
-      `(dev_addr_uint32(dev_addr) & ${r.mask >>> 0} = ${r.prefix >>> 0})`
-    );
-    conditions.push(`(packet_type NOT IN ('data', 'downlink') OR dev_addr IS NULL OR dev_addr = '' OR (${includeConditions.join(' OR ')}))`);
+    conditions.push(`(${filter.include.map(r => devAddrRangeSql(col, r)).join(' OR ')})`);
   }
-
   if (filter.exclude && filter.exclude.length > 0) {
-    const excludeConditions = filter.exclude.map((r) =>
-      `(dev_addr_uint32(dev_addr) & ${r.mask >>> 0} != ${r.prefix >>> 0})`
-    );
-    conditions.push(`(packet_type NOT IN ('data', 'downlink') OR dev_addr IS NULL OR dev_addr = '' OR (${excludeConditions.join(' AND ')}))`);
+    conditions.push(`NOT (${filter.exclude.map(r => devAddrRangeSql(col, r)).join(' OR ')})`);
   }
+  return conditions;
+}
 
+// Build a raw SQL string fragment for device address filtering.
+// Only data and downlink packets carry a DevAddr: the others always pass.
+function buildDeviceFilterSql(filter?: DeviceFilter, alias: string = ''): string {
+  const p = alias ? `${alias}.` : '';
+  const conditions = buildDevAddrConditions(filter, alias).map(c =>
+    `(${p}packet_type NOT IN ('data', 'downlink') OR ${p}dev_addr IS NULL OR ${p}dev_addr = '' OR ${c})`
+  );
   return conditions.length > 0 ? 'AND ' + conditions.join(' AND ') : '';
+}
+
+// Where a query over a time window reads from. A day or more: packets_device_hourly, one
+// row per hour, gateway, packet type, device and session (about 30 times fewer rows than
+// the packets). It starts on the hour, so the window is up to one hour longer, like the
+// other hourly aggregates. Shorter windows read the packets themselves, to the second.
+const AGG_MIN_HOURS = 24;
+
+type WindowSource = {
+  agg: boolean;
+  table: string;
+  window: string;      // the time condition
+  count: string;       // number of packets
+  airtimeCol: string;  // the column to SUM for the airtime
+};
+
+function hourlyWindowSql(hours: number): string {
+  return `hour >= time_bucket('1 hour', NOW() - make_interval(hours => ${hours}))`;
+}
+
+function windowSource(hours: number): WindowSource {
+  if (hours >= AGG_MIN_HOURS) {
+    return {
+      agg: true,
+      table: 'packets_device_hourly',
+      window: hourlyWindowSql(hours),
+      count: 'SUM(packet_count)',
+      airtimeCol: 'airtime_us_sum',
+    };
+  }
+  return {
+    agg: false,
+    table: 'packets',
+    window: `timestamp > NOW() - make_interval(hours => ${hours})`,
+    count: 'COUNT(*)',
+    airtimeCol: 'airtime_us',
+  };
+}
+
+// Frames missed, from hourly rows (fcnt_min, fcnt_max, frames = distinct FCnt): what is
+// missing between the last frame of the previous hour of the session and the last of this
+// one. A counter that went back (reset, 16-bit wrap) counts nothing for that hour.
+const MISSED_FROM_HOURS_SQL = `SUM(GREATEST(CASE
+        WHEN prev_max IS NULL THEN fcnt_max - fcnt_min + 1 - frames
+        WHEN fcnt_min > prev_max THEN fcnt_max - prev_max - frames
+        ELSE 0 END, 0))`;
+
+// The same for the ChirpStack uplinks: cs_packets_device_hourly, one row per hour,
+// device and DevAddr
+function csWindowSource(hours: number): WindowSource {
+  const src = windowSource(hours);
+  return { ...src, table: src.agg ? 'cs_packets_device_hourly' : 'cs_packets' };
+}
+
+// ChirpStack devices heard by a gateway: by the DevAddr seen in the gateway's packets
+// (uppercase there; ChirpStack gives it in lowercase)
+function csGatewayFilterSql(gatewayId: string | null | undefined, hours: number, col: string = 'dev_addr'): string {
+  if (!gatewayId || gatewayId === 'all') return '';
+  const src = windowSource(hours);
+  return `AND upper(${col}) IN (SELECT DISTINCT dev_addr FROM ${src.table} WHERE gateway_id = '${gatewayId.replace(/'/g, "''")}' AND ${src.window})`;
 }
 
 // ============================================
@@ -252,7 +321,8 @@ export async function getGateways(hours: number = 24): Promise<GatewayStats[]> {
   if (gateways.length === 0) return [];
 
   // Use packets_hourly for total counts and airtime (efficient)
-  // Use raw packets for unique devices (accurate)
+  // Unique devices cannot be summed over the hours: distinct DevAddr of the window
+  const src = windowSource(hours);
   const [aggStats, devStats] = await Promise.all([
     sql<Array<{
       gateway_id: string;
@@ -267,20 +337,17 @@ export async function getGateways(hours: number = 24): Promise<GatewayStats[]> {
       WHERE hour >= time_bucket('1 hour', NOW() - make_interval(hours => ${hours}))
       GROUP BY gateway_id
     `,
-    sql<Array<{
-      gateway_id: string;
-      unique_devices: string;
-    }>>`
+    sql.unsafe(`
       SELECT gateway_id, COUNT(*) AS unique_devices
       FROM (
         SELECT DISTINCT gateway_id, dev_addr
-        FROM packets
+        FROM ${src.table}
         WHERE packet_type = 'data'
           AND dev_addr IS NOT NULL
-          AND timestamp > NOW() - make_interval(hours => ${hours})
+          AND ${src.window}
       ) d
       GROUP BY gateway_id
-    `
+    `) as Promise<Array<{ gateway_id: string; unique_devices: string }>>,
   ]);
 
   const aggMap = new Map(aggStats.map(s => [s.gateway_id, s]));
@@ -425,16 +492,84 @@ export async function getGatewayDevices(
   const gwFilter = buildGatewayFilterSql('', gatewayId, groupName);
   const devFilter = buildDeviceFilterSql(deviceFilter);
 
+  const singleGateway = !!gatewayId && gatewayId !== 'all';
+  // A group of gateways: the frames heard by several of them cannot be told apart in the
+  // hourly rows, so the loss of a group is still counted on the packets
+  const useAgg = hours >= AGG_MIN_HOURS && (singleGateway || !groupName);
+
+  const avgRssi = useAgg ? 'SUM(rssi_sum)::float8 / SUM(packet_count)' : 'AVG(rssi)';
   const rssiHaving: string[] = [];
-  if (rssiMin !== undefined) rssiHaving.push(`AVG(rssi) >= ${rssiMin}`);
-  if (rssiMax !== undefined) rssiHaving.push(`AVG(rssi) <= ${rssiMax}`);
+  if (rssiMin !== undefined) rssiHaving.push(`${avgRssi} >= ${rssiMin}`);
+  if (rssiMax !== undefined) rssiHaving.push(`${avgRssi} <= ${rssiMax}`);
   const havingClause = rssiHaving.length > 0 ? `HAVING ${rssiHaving.join(' AND ')}` : '';
+
+  const finalSelect = `
+    SELECT
+      s.dev_addr, s.operator, s.packet_count, s.last_seen,
+      s.avg_rssi, s.min_rssi, s.max_rssi, s.avg_snr, s.min_snr, s.max_snr, s.min_sf, s.max_sf,
+      CASE WHEN s.packet_count > 1
+        THEN EXTRACT(EPOCH FROM (s.last_seen - s.first_seen)) / (s.packet_count - 1)
+        ELSE 0
+      END AS avg_interval_s,
+      COALESCE(l.missed, 0) AS missed_packets,
+      CASE WHEN s.packet_count + COALESCE(l.missed, 0) > 0
+        THEN COALESCE(l.missed, 0) * 100.0 / (s.packet_count + COALESCE(l.missed, 0))
+        ELSE 0
+      END AS loss_percent
+    FROM stats s
+    LEFT JOIN loss l ON l.dev_addr = s.dev_addr
+    ORDER BY s.packet_count DESC
+  `;
+
+  // A day or more: from the hourly rows (3 s -> 0.2 s for a week). One gateway: its own
+  // rows carry its frames; all gateways: packets_frames_hourly counts each frame once.
+  const addrConditions = buildDevAddrConditions(deviceFilter).map(c => `AND ${c}`).join(' ');
+  const framesSource = singleGateway
+    ? `packets_device_hourly WHERE packet_type = 'data' AND fcnt_min IS NOT NULL ${gwFilter} AND`
+    : `packets_frames_hourly WHERE`;
+  const aggQuery = `
+    WITH stats AS (
+      SELECT
+        dev_addr,
+        MIN(operator) AS operator,
+        SUM(packet_count) AS packet_count,
+        MAX(last_seen) AS last_seen,
+        MIN(first_seen) AS first_seen,
+        ${avgRssi} AS avg_rssi,
+        MIN(rssi_min) AS min_rssi,
+        MAX(rssi_max) AS max_rssi,
+        SUM(snr_sum) / SUM(packet_count) AS avg_snr,
+        MIN(snr_min) AS min_snr,
+        MAX(snr_max) AS max_snr,
+        MIN(sf_min) AS min_sf,
+        MAX(sf_max) AS max_sf
+      FROM packets_device_hourly
+      WHERE packet_type = 'data'
+        AND ${hourlyWindowSql(hours)}
+        ${gwFilter}
+        ${addrConditions}
+      GROUP BY dev_addr
+      ${havingClause}
+      ORDER BY packet_count DESC
+      LIMIT ${limit}
+    ),
+    hours AS (
+      SELECT dev_addr, fcnt_min, fcnt_max, frames,
+        LAG(fcnt_max) OVER (PARTITION BY (dev_addr COLLATE "C"), (sid COLLATE "C") ORDER BY hour) AS prev_max
+      FROM ${framesSource} ${hourlyWindowSql(hours)}
+        ${addrConditions}
+    ),
+    loss AS (
+      SELECT dev_addr, ${MISSED_FROM_HOURS_SQL} AS missed FROM hours GROUP BY dev_addr
+    )
+    ${finalSelect}
+  `;
 
   // No sort over the raw packets (it was two passes and a window): hash aggregates only,
   // which Postgres runs in parallel. The missed frames of a session are the holes in its
   // FCnt range, counted on the distinct frames (a frame heard by several gateways counts
   // once). A session that wraps the 16-bit counter is counted as two halves.
-  const rows = await sql.unsafe(`
+  const rows = await sql.unsafe(useAgg ? aggQuery : `
     WITH stats AS (
       SELECT
         dev_addr,
@@ -484,21 +619,7 @@ export async function getGatewayDevices(
     loss AS (
       SELECT dev_addr, SUM(missed) AS missed FROM sessions GROUP BY dev_addr
     )
-    SELECT
-      s.dev_addr, s.operator, s.packet_count, s.last_seen,
-      s.avg_rssi, s.min_rssi, s.max_rssi, s.avg_snr, s.min_snr, s.max_snr, s.min_sf, s.max_sf,
-      CASE WHEN s.packet_count > 1
-        THEN EXTRACT(EPOCH FROM (s.last_seen - s.first_seen)) / (s.packet_count - 1)
-        ELSE 0
-      END AS avg_interval_s,
-      COALESCE(l.missed, 0) AS missed_packets,
-      CASE WHEN s.packet_count + COALESCE(l.missed, 0) > 0
-        THEN COALESCE(l.missed, 0) * 100.0 / (s.packet_count + COALESCE(l.missed, 0))
-        ELSE 0
-      END AS loss_percent
-    FROM stats s
-    LEFT JOIN loss l ON l.dev_addr = s.dev_addr
-    ORDER BY s.packet_count DESC
+    ${finalSelect}
   `);
 
   return rows.map((r: Record<string, unknown>) => ({
@@ -710,8 +831,8 @@ export async function getTimeSeries(options: {
   };
   const bucketInterval = intervalMap[interval] ?? '1 hour';
 
-  // Use continuous aggregate for 1h/1d when no device filter
-  if ((interval === '1h' || interval === '1d') && !deviceFilter) {
+  // 1h/1d: the hourly aggregates (the per-device one when a device filter applies)
+  if (interval === '1h' || interval === '1d') {
     const metricCol = metric === 'airtime' ? 'SUM(airtime_us_sum) / 1000000' : 'SUM(packet_count)';
     const operatorFilter = groupByExpr === 'operator' ? `AND packet_type = 'data'` : '';
     const gwFilter = buildGatewayFilterSql('', gatewayId, groupName);
@@ -724,10 +845,11 @@ export async function getTimeSeries(options: {
         time_bucket('${bucketInterval}', hour) AS ts
         ${selectGroup},
         ${metricCol} AS value
-      FROM packets_hourly
+      FROM ${deviceFilter ? 'packets_device_hourly' : 'packets_hourly'}
       WHERE hour >= time_bucket('1 hour', $1::timestamptz)
         AND hour <= time_bucket('1 hour', $2::timestamptz)
         ${gwFilter}
+        ${buildDeviceFilterSql(deviceFilter)}
         ${operatorFilter}
       GROUP BY ts ${groupExtra}
       ORDER BY ts ${groupByExpr ? `, ${groupByExpr}` : ''}
@@ -740,7 +862,7 @@ export async function getTimeSeries(options: {
     }));
   }
 
-  // Raw packets query for 5m/15m or when device filter applies
+  // Raw packets query for 5m/15m
   const metricExpr = metric === 'airtime' ? 'SUM(airtime_us) / 1000000.0' : 'COUNT(*)';
   const operatorFilter = groupByExpr === 'operator' ? `AND packet_type = 'data'` : '';
   const gwFilter = buildGatewayFilterSql('', gatewayId, groupName);
@@ -850,6 +972,7 @@ export async function getGatewayOperatorsWithDeviceCounts(
 ): Promise<TreeOperator[]> {
   const sql = getDb();
   const gwFilter = buildGatewayFilterSql('', gatewayId !== 'all' ? gatewayId : null, groupName);
+  const src = windowSource(hours);
 
   const rows = await sql.unsafe(`
     SELECT
@@ -858,9 +981,9 @@ export async function getGatewayOperatorsWithDeviceCounts(
       SUM(packet_count) AS packet_count,
       SUM(airtime_us) / 1000 AS airtime_ms
     FROM (
-      SELECT operator, dev_addr, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
-      FROM packets
-      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+      SELECT operator, dev_addr, ${src.count} AS packet_count, SUM(${src.airtimeCol}) AS airtime_us
+      FROM ${src.table}
+      WHERE ${src.window}
         AND packet_type = 'data'
         ${gwFilter}
       GROUP BY operator, dev_addr
@@ -1132,6 +1255,9 @@ export async function getDutyCycleStats(
   const deviceFilterSql = buildDeviceFilterSql(deviceFilter);
   const windowUs = hours * 3600 * 1_000_000;
   const gwFilter = buildGatewayFilterSql('', gatewayId, groupName);
+  const src = windowSource(hours);
+  const rxSum = `SUM(CASE WHEN packet_type NOT IN ('downlink', 'tx_ack') THEN ${src.airtimeCol} ELSE 0 END)`;
+  const txSum = `SUM(CASE WHEN packet_type = 'downlink' THEN ${src.airtimeCol} ELSE 0 END)`;
 
   let rows: Array<{
     rx_airtime_us: string;
@@ -1143,12 +1269,12 @@ export async function getDutyCycleStats(
   if (gatewayId && gatewayId !== 'all') {
     rows = await sql.unsafe(`
       SELECT
-        SUM(CASE WHEN packet_type NOT IN ('downlink', 'tx_ack') THEN airtime_us ELSE 0 END) AS rx_airtime_us,
-        SUM(CASE WHEN packet_type NOT IN ('downlink', 'tx_ack') THEN airtime_us ELSE 0 END)::float / ${windowUs} * 100 AS rx_airtime_percent,
-        SUM(CASE WHEN packet_type = 'downlink' THEN airtime_us ELSE 0 END) AS tx_airtime_us,
-        SUM(CASE WHEN packet_type = 'downlink' THEN airtime_us ELSE 0 END)::float / ${windowUs} * 100 AS tx_duty_cycle_percent
-      FROM packets
-      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+        ${rxSum} AS rx_airtime_us,
+        ${rxSum}::float / ${windowUs} * 100 AS rx_airtime_percent,
+        ${txSum} AS tx_airtime_us,
+        ${txSum}::float / ${windowUs} * 100 AS tx_duty_cycle_percent
+      FROM ${src.table}
+      WHERE ${src.window}
         ${gwFilter}
         ${deviceFilterSql}
     `);
@@ -1162,12 +1288,12 @@ export async function getDutyCycleStats(
       FROM (
         SELECT
           gateway_id,
-          SUM(CASE WHEN packet_type NOT IN ('downlink', 'tx_ack') THEN airtime_us ELSE 0 END) AS gw_rx_airtime_us,
-          SUM(CASE WHEN packet_type NOT IN ('downlink', 'tx_ack') THEN airtime_us ELSE 0 END)::float / ${windowUs} * 100 AS gw_rx_pct,
-          SUM(CASE WHEN packet_type = 'downlink' THEN airtime_us ELSE 0 END) AS gw_tx_airtime_us,
-          SUM(CASE WHEN packet_type = 'downlink' THEN airtime_us ELSE 0 END)::float / ${windowUs} * 100 AS gw_tx_pct
-        FROM packets
-        WHERE timestamp > NOW() - make_interval(hours => ${hours})
+          ${rxSum} AS gw_rx_airtime_us,
+          ${rxSum}::float / ${windowUs} * 100 AS gw_rx_pct,
+          ${txSum} AS gw_tx_airtime_us,
+          ${txSum}::float / ${windowUs} * 100 AS gw_tx_pct
+        FROM ${src.table}
+        WHERE ${src.window}
           ${gwFilter}
           ${deviceFilterSql}
         GROUP BY gateway_id
@@ -1233,7 +1359,7 @@ export async function getCsDownlinkStats(
     : '';
 
   const csDevAddrSubquery = `
-    SELECT dev_addr FROM cs_devices
+    SELECT upper(dev_addr) FROM cs_devices
     WHERE last_seen > NOW() - make_interval(hours => ${hours})
       AND dev_addr IS NOT NULL
   `;
@@ -1510,10 +1636,11 @@ export async function getSummaryStats(
   const sql = getDb();
 
   const gwFilter = buildGatewayFilterSql('', gatewayId, groupName);
+  const src = windowSource(hours);
 
   // packets_hourly unique_devices is grouped by (hour, gateway_id, operator, packet_type)
-  // and cannot be safely summed across any dimension — always use raw packets for unique_devices.
-  // Use the aggregate only for total_packets and airtime where SUM is correct.
+  // and cannot be safely summed across any dimension: unique_devices is the distinct
+  // DevAddr of the window. The aggregate gives total_packets and airtime, where SUM is correct.
   if (!deviceFilter && hours >= 1) {
     const [aggRows, devRows] = await Promise.all([
       sql.unsafe(`
@@ -1528,10 +1655,10 @@ export async function getSummaryStats(
         SELECT COUNT(*) AS unique_devices
         FROM (
           SELECT DISTINCT dev_addr
-          FROM packets
+          FROM ${src.table}
           WHERE packet_type = 'data'
             AND dev_addr IS NOT NULL
-            AND timestamp > NOW() - make_interval(hours => ${hours})
+            AND ${src.window}
             ${gwFilter}
         ) d
       `),
@@ -1553,9 +1680,9 @@ export async function getSummaryStats(
       COUNT(dev_addr) AS unique_devices,
       SUM(airtime_us) / 1000 AS total_airtime_ms
     FROM (
-      SELECT dev_addr, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
-      FROM packets
-      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+      SELECT dev_addr, ${src.count} AS packet_count, SUM(${src.airtimeCol}) AS airtime_us
+      FROM ${src.table}
+      WHERE ${src.window}
         ${gwFilter}
         ${deviceFilterSql}
       GROUP BY dev_addr
@@ -1579,9 +1706,10 @@ export async function getOperatorStats(
   const sql = getDb();
 
   const gwFilter = buildGatewayFilterSql('', gatewayId, groupName);
+  const src = windowSource(hours);
 
-  // packets_hourly unique_devices cannot be safely summed across hours or operators.
-  // Always use raw packets for unique_devices; use aggregate only for packet_count and airtime.
+  // packets_hourly unique_devices cannot be safely summed across hours or operators:
+  // distinct DevAddr of the window; the aggregate only for packet_count and airtime.
   if (!deviceFilter && hours >= 1) {
     const [aggRows, devRows] = await Promise.all([
       sql.unsafe(`
@@ -1600,10 +1728,10 @@ export async function getOperatorStats(
         SELECT operator, COUNT(*) AS unique_devices
         FROM (
           SELECT DISTINCT operator, dev_addr
-          FROM packets
+          FROM ${src.table}
           WHERE packet_type = 'data'
             AND dev_addr IS NOT NULL
-            AND timestamp > NOW() - make_interval(hours => ${hours})
+            AND ${src.window}
             ${gwFilter}
         ) d
         GROUP BY operator
@@ -1629,9 +1757,9 @@ export async function getOperatorStats(
       COUNT(dev_addr) AS unique_devices,
       SUM(airtime_us) / 1000 AS total_airtime_ms
     FROM (
-      SELECT operator, dev_addr, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
-      FROM packets
-      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+      SELECT operator, dev_addr, ${src.count} AS packet_count, SUM(${src.airtimeCol}) AS airtime_us
+      FROM ${src.table}
+      WHERE ${src.window}
         AND packet_type = 'data'
         ${gwFilter}
         ${deviceFilterSql}
@@ -1719,22 +1847,8 @@ export async function getRecentPackets(
     parts.push(`AND (p.packet_type IN ('tx_ack', 'downlink') OR (${rssiConds.join(' AND ')}))`);
   }
 
-  if (deviceFilter) {
-    const conditions: string[] = [];
-    if (deviceFilter.include && deviceFilter.include.length > 0) {
-      const includeConditions = deviceFilter.include.map((r) =>
-        `(dev_addr_uint32(p.dev_addr) & ${r.mask >>> 0} = ${r.prefix >>> 0})`
-      );
-      conditions.push(`(p.packet_type NOT IN ('data', 'downlink') OR p.dev_addr IS NULL OR p.dev_addr = '' OR (${includeConditions.join(' OR ')}))`);
-    }
-    if (deviceFilter.exclude && deviceFilter.exclude.length > 0) {
-      const excludeConditions = deviceFilter.exclude.map((r) =>
-        `(dev_addr_uint32(p.dev_addr) & ${r.mask >>> 0} != ${r.prefix >>> 0})`
-      );
-      conditions.push(`(p.packet_type NOT IN ('data', 'downlink') OR p.dev_addr IS NULL OR p.dev_addr = '' OR (${excludeConditions.join(' AND ')}))`);
-    }
-    if (conditions.length > 0) parts.push('AND ' + conditions.join(' AND '));
-  }
+  const deviceFilterSql = buildDeviceFilterSql(deviceFilter, 'p');
+  if (deviceFilterSql) parts.push(deviceFilterSql);
 
   if (packetTypes && packetTypes.length > 0 && packetTypes.length < 4) {
     const types = packetTypes.map(t => `'${t.replace(/'/g, "''")}'`).join(', ');
@@ -1742,20 +1856,28 @@ export async function getRecentPackets(
   }
 
   if (search) {
-    const needle = search.replace(/'/g, "''").toLowerCase();
+    // Five ILIKE per packet cost 2.5 s when little or nothing matched. DevAddr and EUIs
+    // are stored in uppercase: a plain LIKE. Gateways and operators are few: found
+    // first, then matched by value.
+    const quote = (v: string) => `'${v.replace(/'/g, "''")}'`;
+    const lower = search.toLowerCase();
+    const needle = quote(`%${search.toUpperCase()}%`);
     const chConditions = [
-      `p.gateway_id ILIKE '%${needle}%'`,
-      `p.operator ILIKE '%${needle}%'`,
-      `p.dev_addr ILIKE '%${needle}%'`,
-      `p.dev_eui ILIKE '%${needle}%'`,
-      `p.join_eui ILIKE '%${needle}%'`,
+      `p.dev_addr LIKE ${needle}`,
+      `p.dev_eui LIKE ${needle}`,
+      `p.join_eui LIKE ${needle}`,
     ];
-    // Gateway metadata matches
     const matchedGwIds = gwRows
-      .filter(g => g.name && g.name.toLowerCase().includes(search.toLowerCase()))
-      .map(g => `'${g.gateway_id.replace(/'/g, "''")}'`);
+      .filter(g => g.gateway_id.toLowerCase().includes(lower) || (g.name && g.name.toLowerCase().includes(lower)))
+      .map(g => quote(g.gateway_id));
     if (matchedGwIds.length > 0) {
       chConditions.push(`p.gateway_id IN (${matchedGwIds.join(',')})`);
+    }
+    const opRows = await sql<Array<{ operator: string }>>`
+      SELECT DISTINCT operator FROM packets_hourly WHERE operator ILIKE ${'%' + search + '%'}
+    `;
+    if (opRows.length > 0) {
+      chConditions.push(`p.operator IN (${opRows.map(o => quote(o.operator)).join(',')})`);
     }
     parts.push(`AND (${chConditions.join(' OR ')})`);
   }
@@ -1970,16 +2092,17 @@ export async function upsertCsDevice(event: ChirpStackUplinkEvent): Promise<void
 // Returns gateway stats for gateways that have seen CS devices, with CS packet counts
 export async function getCsGatewayStats(hours: number = 24): Promise<Array<{ gateway_id: string; packet_count: number }>> {
   const sql = getDb();
+  const src = windowSource(hours);
   const rows = await sql.unsafe(`
-    SELECT p.gateway_id, COUNT(*) AS packet_count
-    FROM packets p
-    WHERE p.timestamp > NOW() - make_interval(hours => ${hours})
-      AND p.dev_addr IN (
-        SELECT dev_addr FROM cs_devices
+    SELECT gateway_id, ${src.count} AS packet_count
+    FROM ${src.table}
+    WHERE ${src.window}
+      AND dev_addr IN (
+        SELECT upper(dev_addr) FROM cs_devices
         WHERE last_seen > NOW() - make_interval(hours => ${hours})
           AND dev_addr IS NOT NULL
       )
-    GROUP BY p.gateway_id
+    GROUP BY gateway_id
   `) as Array<{ gateway_id: string; packet_count: string }>;
   return rows.map(r => ({ gateway_id: r.gateway_id, packet_count: Number(r.packet_count) }));
 }
@@ -1991,11 +2114,27 @@ export async function getCsDevices(
   const sql = getDb();
 
   // When gatewayId is given, filter by devices whose devAddr appears in that gateway's recent packets
-  const gwFilterSql = (gatewayId && gatewayId !== 'all')
-    ? `AND d.dev_addr IN (SELECT DISTINCT dev_addr FROM packets WHERE gateway_id = '${gatewayId.replace(/'/g, "''")}' AND timestamp > NOW() - make_interval(hours => ${hours}))`
-    : '';
+  const gwFilterSql = csGatewayFilterSql(gatewayId, hours, 'd.dev_addr');
 
-  const rows = await sql.unsafe(`
+  // A day or more: the hourly rows per device (3 s -> 0.1 s for a week). The missed
+  // frames are counted per DevAddr, so a rejoin does not count as a loss.
+  const pktStatsSql = hours >= AGG_MIN_HOURS ? `
+    WITH hours AS (
+      SELECT dev_eui, packet_count, rssi_sum, snr_sum, fcnt_min, fcnt_max, frames,
+        LAG(fcnt_max) OVER (PARTITION BY (dev_eui COLLATE "C"), (dev_addr COLLATE "C") ORDER BY hour) AS prev_max
+      FROM cs_packets_device_hourly
+      WHERE ${hourlyWindowSql(hours)}
+    ),
+    pkt_stats AS (
+      SELECT
+        dev_eui,
+        SUM(rssi_sum)::float8 / SUM(packet_count) AS avg_rssi,
+        SUM(snr_sum) / SUM(packet_count) AS avg_snr,
+        SUM(packet_count) AS pkt_received,
+        ${MISSED_FROM_HOURS_SQL} AS pkt_missed
+      FROM hours
+      GROUP BY dev_eui
+    )` : `
     WITH pkt_lag AS (
       SELECT
         dev_eui,
@@ -2016,7 +2155,10 @@ export async function getCsDevices(
                  THEN f_cnt - prev_fcnt - 1 ELSE 0 END) AS pkt_missed
       FROM pkt_lag
       GROUP BY dev_eui
-    )
+    )`;
+
+  const rows = await sql.unsafe(`
+    ${pktStatsSql}
     SELECT
       d.dev_eui,
       d.dev_addr,
@@ -2088,9 +2230,8 @@ export async function getCsSummaryStats(
 ): Promise<{ total_packets: number; unique_devices: number; total_airtime_ms: number }> {
   const sql = getDb();
 
-  const gwFilter = (gatewayId && gatewayId !== 'all')
-    ? `AND dev_addr IN (SELECT DISTINCT dev_addr FROM packets WHERE gateway_id = '${gatewayId.replace(/'/g, "''")}' AND timestamp > NOW() - make_interval(hours => ${hours}))`
-    : '';
+  const gwFilter = csGatewayFilterSql(gatewayId, hours);
+  const src = csWindowSource(hours);
 
   const rows = await sql.unsafe(`
     SELECT
@@ -2098,9 +2239,9 @@ export async function getCsSummaryStats(
       COUNT(*) AS unique_devices,
       SUM(airtime_us) / 1000 AS total_airtime_ms
     FROM (
-      SELECT dev_eui, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
-      FROM cs_packets
-      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+      SELECT dev_eui, ${src.count} AS packet_count, SUM(${src.airtimeCol}) AS airtime_us
+      FROM ${src.table}
+      WHERE ${src.window}
       ${gwFilter}
       GROUP BY dev_eui
     ) d
@@ -2120,9 +2261,8 @@ export async function getCsOperatorStats(
 ): Promise<OperatorStats[]> {
   const sql = getDb();
 
-  const gwFilter = (gatewayId && gatewayId !== 'all')
-    ? `AND dev_addr IN (SELECT DISTINCT dev_addr FROM packets WHERE gateway_id = '${gatewayId.replace(/'/g, "''")}' AND timestamp > NOW() - make_interval(hours => ${hours}))`
-    : '';
+  const gwFilter = csGatewayFilterSql(gatewayId, hours);
+  const src = csWindowSource(hours);
 
   const rows = await sql.unsafe(`
     SELECT
@@ -2131,9 +2271,9 @@ export async function getCsOperatorStats(
       COUNT(*) AS unique_devices,
       SUM(airtime_us) / 1000 AS total_airtime_ms
     FROM (
-      SELECT operator, dev_eui, COUNT(*) AS packet_count, SUM(airtime_us) AS airtime_us
-      FROM cs_packets
-      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+      SELECT operator, dev_eui, ${src.count} AS packet_count, SUM(${src.airtimeCol}) AS airtime_us
+      FROM ${src.table}
+      WHERE ${src.window}
       ${gwFilter}
       GROUP BY operator, dev_eui
     ) d
@@ -2174,10 +2314,34 @@ export async function getCsTimeSeries(options: {
   };
   const bucketInterval = intervalMap[interval] ?? '1 hour';
 
+  const gwCondition = (gatewayId && gatewayId !== 'all') ? `gateway_id = '${gatewayId.replace(/'/g, "''")}'` : null;
+
+  // 1h/1d: the hourly rows per device
+  if (interval === '1h' || interval === '1d') {
+    const hourRange = `hour >= time_bucket('1 hour', $1::timestamptz) AND hour <= time_bucket('1 hour', $2::timestamptz)`;
+    const rows = await sql.unsafe(`
+      SELECT
+        time_bucket('${bucketInterval}', hour) AS ts,
+        operator AS group_name,
+        ${metric === 'airtime' ? 'SUM(airtime_us_sum) / 1000000.0' : 'SUM(packet_count)'} AS value
+      FROM cs_packets_device_hourly
+      WHERE ${hourRange}
+      ${gwCondition ? `AND upper(dev_addr) IN (SELECT DISTINCT dev_addr FROM packets_device_hourly WHERE ${gwCondition} AND ${hourRange})` : ''}
+      GROUP BY ts, operator
+      ORDER BY ts, operator
+    `, [from, to]);
+
+    return (rows as Array<Record<string, unknown>>).map(row => ({
+      timestamp: row.ts instanceof Date ? row.ts : new Date(row.ts as string),
+      value: Number(row.value),
+      group: row.group_name as string | undefined,
+    }));
+  }
+
   const metricExpr = metric === 'airtime' ? 'SUM(airtime_us) / 1000000.0' : 'COUNT(*)';
 
-  const gwFilter = (gatewayId && gatewayId !== 'all')
-    ? `AND dev_addr IN (SELECT DISTINCT dev_addr FROM packets WHERE gateway_id = '${gatewayId.replace(/'/g, "''")}' AND timestamp BETWEEN $1::timestamptz AND $2::timestamptz)`
+  const gwFilter = gwCondition
+    ? `AND upper(dev_addr) IN (SELECT DISTINCT dev_addr FROM packets WHERE ${gwCondition} AND timestamp BETWEEN $1::timestamptz AND $2::timestamptz)`
     : '';
 
   const rows = await sql.unsafe(`
@@ -2208,31 +2372,31 @@ export async function getCsDutyCycleStats(
   const windowUs = hours * 3600 * 1_000_000;
 
   const csDevAddrSubquery = `
-    SELECT dev_addr FROM cs_devices
+    SELECT upper(dev_addr) FROM cs_devices
     WHERE last_seen > NOW() - make_interval(hours => ${hours})
       AND dev_addr IS NOT NULL
   `;
 
-  const gwFilter = (gatewayId && gatewayId !== 'all')
-    ? `AND dev_addr IN (SELECT DISTINCT dev_addr FROM packets WHERE gateway_id = '${gatewayId.replace(/'/g, "''")}' AND timestamp > NOW() - make_interval(hours => ${hours}))`
-    : '';
+  const gwFilter = csGatewayFilterSql(gatewayId, hours);
+  const src = csWindowSource(hours);
 
+  const gwSrc = windowSource(hours);
   const [rxRows, txRows] = await Promise.all([
     sql.unsafe(`
       SELECT
-        SUM(airtime_us) AS rx_airtime_us,
-        SUM(airtime_us)::float / ${windowUs} * 100 AS rx_airtime_percent
-      FROM cs_packets
-      WHERE timestamp > NOW() - make_interval(hours => ${hours})
+        SUM(${src.airtimeCol}) AS rx_airtime_us,
+        SUM(${src.airtimeCol})::float / ${windowUs} * 100 AS rx_airtime_percent
+      FROM ${src.table}
+      WHERE ${src.window}
       ${gwFilter}
     `),
     sql.unsafe(`
       SELECT
-        SUM(airtime_us) AS tx_airtime_us,
-        SUM(airtime_us)::float / ${windowUs} * 100 AS tx_duty_cycle_percent
-      FROM packets
+        SUM(${gwSrc.airtimeCol}) AS tx_airtime_us,
+        SUM(${gwSrc.airtimeCol})::float / ${windowUs} * 100 AS tx_duty_cycle_percent
+      FROM ${gwSrc.table}
       WHERE packet_type = 'downlink'
-        AND timestamp > NOW() - make_interval(hours => ${hours})
+        AND ${gwSrc.window}
         AND dev_addr IN (${csDevAddrSubquery})
         ${gatewayId && gatewayId !== 'all' ? `AND gateway_id = '${gatewayId.replace(/'/g, "''")}'` : ''}
     `),
@@ -2254,9 +2418,7 @@ export async function getCsChannelDistribution(
 ): Promise<ChannelStats[]> {
   const sql = getDb();
 
-  const gwFilter = (gatewayId && gatewayId !== 'all')
-    ? `AND dev_addr IN (SELECT DISTINCT dev_addr FROM packets WHERE gateway_id = '${gatewayId.replace(/'/g, "''")}' AND timestamp > NOW() - make_interval(hours => ${hours}))`
-    : '';
+  const gwFilter = csGatewayFilterSql(gatewayId, hours);
 
   const rows = await sql.unsafe(`
     SELECT
@@ -2285,9 +2447,7 @@ export async function getCsSFDistribution(
 ): Promise<SFStats[]> {
   const sql = getDb();
 
-  const gwFilter = (gatewayId && gatewayId !== 'all')
-    ? `AND dev_addr IN (SELECT DISTINCT dev_addr FROM packets WHERE gateway_id = '${gatewayId.replace(/'/g, "''")}' AND timestamp > NOW() - make_interval(hours => ${hours}))`
-    : '';
+  const gwFilter = csGatewayFilterSql(gatewayId, hours);
 
   const rows = await sql.unsafe(`
     SELECT
@@ -2335,9 +2495,7 @@ export async function getCsRecentPackets(
 }>> {
   const sql = getDb();
 
-  const gwFilter = (gatewayId && gatewayId !== 'all')
-    ? `AND dev_addr IN (SELECT DISTINCT dev_addr FROM packets WHERE gateway_id = '${gatewayId.replace(/'/g, "''")}' AND timestamp > NOW() - INTERVAL '24 hours')`
-    : '';
+  const gwFilter = csGatewayFilterSql(gatewayId, 24);
   const devEuiFilter = devEui ? `AND dev_eui = '${devEui.toUpperCase().replace(/'/g, "''")}'` : '';
 
   const rows = await sql.unsafe(`

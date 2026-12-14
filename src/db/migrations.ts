@@ -122,7 +122,76 @@ export async function runMigrations(): Promise<void> {
 
   await sql`CREATE INDEX IF NOT EXISTS packets_gateway_ts_idx ON packets (gateway_id, timestamp DESC)`;
   await sql`CREATE INDEX IF NOT EXISTS packets_dev_addr_ts_idx ON packets (dev_addr, timestamp DESC) WHERE dev_addr IS NOT NULL`;
-  await sql`CREATE INDEX IF NOT EXISTS packets_packet_type_ts_idx ON packets (packet_type, timestamp DESC)`;
+  // By packet type: only the rare types are looked up this way (joins, downlinks, tx_ack).
+  // The index over every packet weighed 150 MB, three quarters of it for 'data'.
+  await sql`CREATE INDEX IF NOT EXISTS packets_nondata_type_ts_idx ON packets (packet_type, timestamp DESC) WHERE packet_type <> 'data'`;
+  await sql`DROP INDEX IF EXISTS packets_packet_type_ts_idx`;
+
+  // One chunk per day (new chunks only): with the default of 7 days the retention of
+  // 8 days kept up to 15, and a query over a day read a week-sized chunk
+  await sql`SELECT set_chunk_time_interval('packets', INTERVAL '1 day')`;
+
+  // Per hour, gateway, packet type, device and session: what the lists and counts over a
+  // day or more read in place of the packets (about 30 times fewer rows). fcnt_min,
+  // fcnt_max and frames (distinct FCnt) give the frames missed as heard by one gateway.
+  await sql`
+    CREATE MATERIALIZED VIEW IF NOT EXISTS packets_device_hourly
+    WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+    SELECT
+      time_bucket('1 hour', timestamp) AS hour,
+      gateway_id,
+      packet_type,
+      dev_addr,
+      operator,
+      COALESCE(session_id, '') AS sid,
+      COUNT(*) AS packet_count,
+      SUM(airtime_us) AS airtime_us_sum,
+      MIN(timestamp) AS first_seen,
+      MAX(timestamp) AS last_seen,
+      SUM(rssi) AS rssi_sum,
+      MIN(rssi) AS rssi_min,
+      MAX(rssi) AS rssi_max,
+      SUM(snr::float8) AS snr_sum,
+      MIN(snr) AS snr_min,
+      MAX(snr) AS snr_max,
+      MIN(spreading_factor) AS sf_min,
+      MAX(spreading_factor) AS sf_max,
+      MIN(f_cnt) AS fcnt_min,
+      MAX(f_cnt) AS fcnt_max,
+      COUNT(DISTINCT f_cnt) AS frames
+    FROM packets
+    GROUP BY 1, 2, 3, 4, 5, 6
+  `;
+
+  // Per hour, device and session, all gateways together: a frame heard by several
+  // gateways counts once
+  await sql`
+    CREATE MATERIALIZED VIEW IF NOT EXISTS packets_frames_hourly
+    WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+    SELECT
+      time_bucket('1 hour', timestamp) AS hour,
+      dev_addr,
+      COALESCE(session_id, '') AS sid,
+      MIN(f_cnt) AS fcnt_min,
+      MAX(f_cnt) AS fcnt_max,
+      COUNT(DISTINCT f_cnt) AS frames
+    FROM packets
+    WHERE packet_type = 'data' AND dev_addr IS NOT NULL AND f_cnt IS NOT NULL
+    GROUP BY 1, 2, 3
+  `;
+
+  // No full refresh at startup for these two (40 s): created with their data, then kept
+  // by the policy
+  for (const view of ['packets_device_hourly', 'packets_frames_hourly']) {
+    await sql`
+      SELECT add_continuous_aggregate_policy(${view}::regclass,
+        start_offset      => INTERVAL '3 days',
+        end_offset        => NULL,
+        schedule_interval => INTERVAL '2 minutes',
+        if_not_exists     => TRUE)
+    `;
+    await sql`SELECT add_retention_policy(${view}::regclass, INTERVAL '8 days', if_not_exists => TRUE)`;
+  }
 
   // Refresh continuous aggregates on startup so dashboards have data immediately
   await sql`CALL refresh_continuous_aggregate('packets_hourly', NULL, NULL)`;
@@ -167,6 +236,39 @@ export async function runMigrations(): Promise<void> {
   `;
 
   await sql`CREATE INDEX IF NOT EXISTS cs_packets_dev_eui_ts_idx ON cs_packets (dev_eui, timestamp DESC)`;
+  await sql`SELECT set_chunk_time_interval('cs_packets', INTERVAL '1 day')`;
+
+  // ChirpStack gives the DevAddr in lowercase, the gateway packets carry it in uppercase:
+  // stored in uppercase from now on (cs_packets keeps its old rows, compared with upper())
+  await sql`UPDATE cs_devices SET dev_addr = upper(dev_addr) WHERE dev_addr IS NOT NULL AND dev_addr <> upper(dev_addr)`;
+
+  // Per hour, device and DevAddr (a rejoin gives a new one, and a new frame counter)
+  await sql`
+    CREATE MATERIALIZED VIEW IF NOT EXISTS cs_packets_device_hourly
+    WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+    SELECT
+      time_bucket('1 hour', timestamp) AS hour,
+      dev_eui,
+      upper(dev_addr) AS dev_addr,
+      operator,
+      COUNT(*) AS packet_count,
+      SUM(airtime_us) AS airtime_us_sum,
+      SUM(rssi) AS rssi_sum,
+      SUM(snr::float8) AS snr_sum,
+      MIN(f_cnt) AS fcnt_min,
+      MAX(f_cnt) AS fcnt_max,
+      COUNT(DISTINCT f_cnt) AS frames
+    FROM cs_packets
+    GROUP BY 1, 2, 3, 4
+  `;
+  await sql`
+    SELECT add_continuous_aggregate_policy('cs_packets_device_hourly',
+      start_offset      => INTERVAL '3 days',
+      end_offset        => NULL,
+      schedule_interval => INTERVAL '2 minutes',
+      if_not_exists     => TRUE)
+  `;
+  await sql`SELECT add_retention_policy('cs_packets_device_hourly', INTERVAL '8 days', if_not_exists => TRUE)`;
 
   console.log('Migrations complete');
 }
