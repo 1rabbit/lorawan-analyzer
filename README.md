@@ -91,7 +91,7 @@ AUTH_USERS=alice:her-password,bob:his-password
 
 - All users have the same rights.
 - Avoid commas, spaces and `$` in the passwords (`openssl rand -hex 16` never gives any).
-- A session lasts 30 days. Changing a password ends the sessions of that user.
+- A session lasts 30 days after the last visit. Changing a password ends the sessions of that user.
 - To change or remove a user, edit `.env` and run `docker compose up -d` again. Without `AUTH_USERS`, the dashboard is public again.
 - Scripts can use HTTP Basic authentication: `curl -u analyzer:password http://localhost:15337/api/gateways`
 - Over plain HTTP the password travels in clear: serve the analyzer over HTTPS (reverse proxy) if it is reachable from the Internet. The proxy should send `X-Forwarded-Proto`, so that the cookie is marked `Secure`.

@@ -31,7 +31,7 @@ export async function startApi(config: ApiConfig, myDevices: MyDeviceRange[] = [
   await fastify.register(fastifyWebsocket);
 
   // Login, if AUTH_USERS is set: before the cache, which answers by itself
-  registerAuth(fastify, parseAuthUsers(process.env.AUTH_USERS));
+  registerAuth(fastify, parseAuthUsers(process.env.AUTH_USERS), process.env.HUB_PUBLIC_KEY);
 
   // Short cache and gzip of the API answers (hooks on the root: they apply to every route)
   registerApiCache(fastify);

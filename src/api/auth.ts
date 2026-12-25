@@ -1,15 +1,19 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createHash, createHmac, scryptSync, timingSafeEqual } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import hubDoor from './hub-door.cjs';
 
 // Optional login. AUTH_USERS="user:password,other:password" turns it on; unset or empty,
 // everything stays public.
 //
 // The session is a signed cookie, nothing is stored: it survives a restart, and its key
 // comes from the password, so changing a password ends that user's sessions.
+//
+// HUB_PUBLIC_KEY adds the door of the hub, the one login of all our apps: a ticket it
+// signed, good for 30 seconds and once, opens the usual session of the first user.
 
 const COOKIE = 'analyzer_session';
-const SESSION_SECONDS = 30 * 24 * 3600;
+const DAY_SECONDS = 24 * 3600;
 const FAILED_LOGIN_DELAY_MS = 1000;
 
 // What the login page itself needs; everything else asks for a session
@@ -52,8 +56,8 @@ function sign(user: User, payload: string): string {
   return createHmac('sha256', user.key).update(payload).digest('base64url');
 }
 
-function createToken(name: string, user: User): string {
-  const expires = Math.floor(Date.now() / 1000) + SESSION_SECONDS;
+function createToken(name: string, user: User, seconds: number): string {
+  const expires = Math.floor(Date.now() / 1000) + seconds;
   const payload = `${Buffer.from(name).toString('base64url')}.${expires}`;
   return `${payload}.${sign(user, payload)}`;
 }
@@ -81,7 +85,7 @@ function cookieHeader(request: FastifyRequest, value: string, maxAge: number): s
 }
 
 // To be called before anything that may answer a request (cache, static files, routes)
-export function registerAuth(fastify: FastifyInstance, users: Users): void {
+export function registerAuth(fastify: FastifyInstance, users: Users, hubKey?: string): void {
   const sessionUser = new WeakMap<FastifyRequest, string>();
 
   // Tells the pages who is logged in (null: login disabled)
@@ -93,11 +97,20 @@ export function registerAuth(fastify: FastifyInstance, users: Users): void {
   }
   console.log(`Login enabled for: ${[...users.keys()].join(', ')}`);
 
+  // Sent again at each page: the session ends this long after the last visit. With the hub,
+  // which stays signed in, the longest that Chrome keeps
+  const sessionSeconds = (hubKey ? 400 : 30) * DAY_SECONDS;
+  const openSession = (request: FastifyRequest, reply: FastifyReply, name: string) => {
+    reply.header('set-cookie', cookieHeader(request, createToken(name, users.get(name)!, sessionSeconds), sessionSeconds));
+  };
+
   fastify.addHook('onRequest', async (request, reply) => {
     const path = request.url.split('?')[0];
-    if (PUBLIC_PATHS.has(path)) return;
+    if (PUBLIC_PATHS.has(path) || (hubKey && path === '/hub')) return;
+    const page = request.method === 'GET' && /^\/([\w-]+\.html)?$/.test(path);
 
     let name = userFromCookie(users, request);
+    if (name && page) openSession(request, reply, name);
 
     // Scripts: curl -u user:password
     const basic = /^Basic (.+)$/i.exec(request.headers.authorization ?? '');
@@ -113,8 +126,7 @@ export function registerAuth(fastify: FastifyInstance, users: Users): void {
     }
 
     // Pages go to the login, relative for the sub-path of a proxy; the rest gets a 401
-    const page = /^\/([\w-]+\.html)?$/.exec(path);
-    if (page && request.method === 'GET') {
+    if (page) {
       const next = request.url.slice(1);
       return reply.redirect(next ? `login?next=${encodeURIComponent(next)}` : 'login');
     }
@@ -130,12 +142,27 @@ export function registerAuth(fastify: FastifyInstance, users: Users): void {
       await sleep(FAILED_LOGIN_DELAY_MS);
       return reply.code(401).send({ error: 'Wrong username or password' });
     }
-    reply.header('set-cookie', cookieHeader(request, createToken(username, user), SESSION_SECONDS));
+    openSession(request, reply, username);
     return { user: username };
   });
 
   fastify.post('/logout', async (request, reply) => {
     reply.header('set-cookie', cookieHeader(request, '', 0));
     return { user: null };
+  });
+
+  if (!hubKey) return;
+  const checkTicket = hubDoor({ app: 'analyzer', key: hubKey });
+  const [firstUser] = users.keys();
+  console.log(`Hub door open, as ${firstUser}`);
+
+  fastify.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 4096 },
+    (_request, body, done) => done(null, new URLSearchParams(body as string)));
+
+  // Right or wrong, to the home page: without a session it shows the login
+  fastify.post('/hub', async (request, reply) => {
+    const ticket = request.body instanceof URLSearchParams ? request.body.get('ticket') : null;
+    if (ticket && checkTicket(ticket)) openSession(request, reply, userFromCookie(users, request) ?? firstUser);
+    return reply.redirect('./', 303);
   });
 }

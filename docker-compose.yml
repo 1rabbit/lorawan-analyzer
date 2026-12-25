@@ -28,6 +28,7 @@ services:
       CONFIG_PATH: /app/config.toml
       # Login, set in .env (see .env.example); empty: public
       AUTH_USERS: ${AUTH_USERS:-}
+      HUB_PUBLIC_KEY: ${HUB_PUBLIC_KEY:-}
     networks:
       - internal
     depends_on:
