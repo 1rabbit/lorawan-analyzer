@@ -11,6 +11,7 @@ import { operatorRoutes } from './operators.js';
 import { configRoutes, setMyDeviceRanges, setOperatorColors } from './config.js';
 import { addLiveClient, startLiveBroadcast, broadcastCsUplink } from '../websocket/live.js';
 import { registerApiCache } from './cache.js';
+import { parseAuthUsers, registerAuth } from './auth.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -28,6 +29,9 @@ export async function startApi(config: ApiConfig, myDevices: MyDeviceRange[] = [
 
   // Register WebSocket support
   await fastify.register(fastifyWebsocket);
+
+  // Login, if AUTH_USERS is set: before the cache, which answers by itself
+  registerAuth(fastify, parseAuthUsers(process.env.AUTH_USERS));
 
   // Short cache and gzip of the API answers (hooks on the root: they apply to every route)
   registerApiCache(fastify);

@@ -3,7 +3,7 @@
 const BASE_PATH = window.location.pathname.replace(/\/[^/]*$/, '');
 
 function api(path) {
-  return fetch(BASE_PATH + path).then(r => r.json());
+  return fetch(BASE_PATH + path).then(r => requireLogin(r).json());
 }
 
 // ---- State ----
@@ -186,7 +186,7 @@ function connectWebSocket() {
   ws = new WebSocket(`${protocol}//${location.host}${BASE_PATH}/api/live${qs ? '?' + qs : ''}`);
   ws.onmessage = (e) => handleLivePacket(JSON.parse(e.data));
   ws.onerror = (e) => console.error('Monitoring WS error:', e);
-  ws.onclose = () => { if (ws) setTimeout(connectWebSocket, 5000); };
+  ws.onclose = () => { if (ws) { checkSession(); setTimeout(connectWebSocket, 5000); } };
 }
 
 function handleLivePacket(pkt) {

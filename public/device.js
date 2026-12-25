@@ -92,7 +92,7 @@ function updateNavLinks() {
 
 // API Helper
 async function api(path) {
-  const res = await fetch(BASE_PATH + path);
+  const res = requireLogin(await fetch(BASE_PATH + path));
   return res.json();
 }
 

@@ -6,6 +6,42 @@ function formatNumber(n) {
   return n.toString();
 }
 
+// ---- Login (only when the server has AUTH_USERS) ----
+
+// The session is over: to the login page, which comes back here
+function requireLogin(res) {
+  if (res.status === 401) {
+    const here = location.pathname.replace(/^.*\//, '') + location.search;
+    location.href = 'login' + (here ? '?next=' + encodeURIComponent(here) : '');
+  }
+  return res;
+}
+
+// Also called when the WebSocket closes: it does not say that the session is over
+async function checkSession() {
+  try {
+    return (await requireLogin(await fetch('api/session')).json()).user || null;
+  } catch {
+    return null;
+  }
+}
+
+// Log out, at the end of the header (an icon: the header has no room to spare)
+checkSession().then(user => {
+  const header = document.querySelector('header > div > div:last-child');
+  if (!user || !header) return;
+  const button = document.createElement('button');
+  button.className = 'toggle-btn px-2 py-1 rounded text-xs text-white/40';
+  button.title = `Log out (${user})`;
+  button.setAttribute('aria-label', 'Log out');
+  button.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>';
+  button.addEventListener('click', async () => {
+    await fetch('logout', { method: 'POST' });
+    location.href = 'login';
+  });
+  header.appendChild(button);
+});
+
 // ---- Colour helpers (ported from iot-dashboard) ----
 
 function interpolateColor(c1, c2, ratio) {

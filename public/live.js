@@ -233,7 +233,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 // API Helper
 async function api(path) {
-  const res = await fetch(BASE_PATH + path);
+  const res = requireLogin(await fetch(BASE_PATH + path));
   return res.json();
 }
 
@@ -464,7 +464,7 @@ function connectWebSocket(gatewayId = null) {
     addLiveEntry(packet);
   };
   ws.onerror = (err) => console.error('WebSocket error:', err);
-  ws.onclose = () => setTimeout(() => connectWebSocket(selectedGateway), 5000);
+  ws.onclose = () => { checkSession(); setTimeout(() => connectWebSocket(selectedGateway), 5000); };
 }
 
 let pendingEntries = [];

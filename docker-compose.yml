@@ -26,6 +26,8 @@ services:
       - ./data:/app/data
     environment:
       CONFIG_PATH: /app/config.toml
+      # Login, set in .env (see .env.example); empty: public
+      AUTH_USERS: ${AUTH_USERS:-}
     networks:
       - internal
     depends_on:

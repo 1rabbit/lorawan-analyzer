@@ -15,6 +15,7 @@ Real-time LoRaWAN traffic analyzer. Works with any LoRaWAN gateway on any LNS (C
 - **Visibility filtering** -- separate "my devices" from foreign traffic using DevAddr prefix rules
 - **Join request tracking** -- grouped by JoinEUI with timeline and manufacturer lookup
 - **Session tracking** -- correlates join requests with subsequent data uplinks
+- **Optional login** -- public by default, one or several users set in `.env`
 - **Airtime calculation** -- per-packet, based on Semtech SX127x datasheet formulas
 
 ## Setup
@@ -68,6 +69,32 @@ docker compose logs -f analyzer
 > **Upgrading from the ClickHouse version?** The old data is incompatible. Delete `data/` before starting: `rm -rf data/ && docker compose up -d`
 
 ## Configuration
+
+### Login
+
+By default there is no login: anyone who can reach the port sees the dashboard and its API. To put everything behind a login, set `AUTH_USERS` in a `.env` file next to `docker-compose.yml`.
+
+Generate a random password and write it there, here for a user named `analyzer`:
+
+```bash
+echo "AUTH_USERS=analyzer:$(openssl rand -hex 16)" >> .env
+chmod 600 .env
+docker compose up -d
+cat .env    # shows the password
+```
+
+For several users, separate them with commas:
+
+```bash
+AUTH_USERS=alice:her-password,bob:his-password
+```
+
+- All users have the same rights.
+- Avoid commas, spaces and `$` in the passwords (`openssl rand -hex 16` never gives any).
+- A session lasts 30 days. Changing a password ends the sessions of that user.
+- To change or remove a user, edit `.env` and run `docker compose up -d` again. Without `AUTH_USERS`, the dashboard is public again.
+- Scripts can use HTTP Basic authentication: `curl -u analyzer:password http://localhost:15337/api/gateways`
+- Over plain HTTP the password travels in clear: serve the analyzer over HTTPS (reverse proxy) if it is reachable from the Internet. The proxy should send `X-Forwarded-Proto`, so that the cookie is marked `Secure`.
 
 ### ChirpStack Devices
 
@@ -162,6 +189,8 @@ See [`config.toml.example`](config.toml.example) for all available settings.
 
 ## API
 
+With a [login](#login) enabled, every endpoint needs the session cookie or HTTP Basic authentication; otherwise it answers `401`.
+
 Most endpoints accept `hours` (time window) and `gateway_id` (filter by gateway) query parameters. Endpoints returning device data also support `filter_mode` (`owned`/`foreign`/`all`) and `prefixes` (comma-separated `HEX/bits` list).
 
 ### Gateways
@@ -236,7 +265,7 @@ Query parameters: `types` (comma-separated: `data`, `join_request`, `downlink`, 
 # Rebuild after backend/source changes
 docker compose build --no-cache analyzer && docker compose up -d
 
-# Restart after config changes
+# Restart after config.toml changes (.env changes: docker compose up -d)
 docker compose restart analyzer
 ```
 

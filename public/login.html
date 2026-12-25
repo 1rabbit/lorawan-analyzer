@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Login - LoRaWAN Analyzer</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="tailwind.css">
+</head>
+<body class="text-gray-100 min-h-screen">
+  <div class="flex items-center justify-center h-screen">
+    <form id="login-form" class="flex flex-col gap-3 bg-white/5 border border-white/10 rounded p-6 w-72">
+      <h1 class="text-base font-bold text-white">LoRaWAN Analyzer</h1>
+      <input type="text" name="username" placeholder="Username" aria-label="Username" autocomplete="username" autocapitalize="none" required autofocus class="px-3 py-2 text-sm text-white bg-white/10 border border-white/10 rounded">
+      <input type="password" name="password" placeholder="Password" aria-label="Password" autocomplete="current-password" required class="px-3 py-2 text-sm text-white bg-white/10 border border-white/10 rounded">
+      <button type="submit" class="time-btn active px-3 py-2 rounded text-sm">Log in</button>
+      <p id="login-error" role="alert" class="text-xs text-red-400"></p>
+    </form>
+  </div>
+  <script>
+    const form = document.getElementById('login-form');
+    const error = document.getElementById('login-error');
+    const button = form.querySelector('button');
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      error.textContent = '';
+      button.disabled = true;
+      try {
+        const res = await fetch('login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: form.username.value.trim(), password: form.password.value }),
+        });
+        if (res.ok) {
+          // Only a page of the analyzer, never another site
+          const next = new URLSearchParams(location.search).get('next') || '';
+          location.replace((/^([\w-]+\.html)?(\?.*)?$/.test(next) && next) || './');
+          return;
+        }
+        error.textContent = res.status === 401 ? 'Wrong username or password' : `Error ${res.status}`;
+        form.password.select();
+      } catch {
+        error.textContent = 'Server unreachable';
+      }
+      button.disabled = false;
+    });
+  </script>
+</body>
+</html>
