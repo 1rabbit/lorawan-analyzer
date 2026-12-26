@@ -204,6 +204,12 @@
             </div>
           </div>
 
+          <!-- Devices over the duty cycle limit (hidden outside the European sub-bands) -->
+          <div id="duty-panel" class="panel mb-3 hidden">
+            <h3 class="panel-title" title="Airtime of each device over any 60 minutes, per EU868 sub-band. A frame heard by several gateways counts once. Frames that no gateway heard are not counted.">Over the Duty Cycle Limit</h3>
+            <div id="duty-list" class="space-y-1 max-h-64 overflow-y-auto"></div>
+          </div>
+
           <!-- Devices List -->
           <div class="panel">
             <div class="flex items-center justify-between mb-2">

@@ -180,9 +180,50 @@ export async function runMigrations(): Promise<void> {
     GROUP BY 1, 2, 3
   `;
 
-  // No full refresh at startup for these two (40 s): created with their data, then kept
+  // Same transmission already heard by another gateway (isCopy() in queries.ts). The rows
+  // from before the column are marked once, when it is created.
+  const [{ exists }] = await sql<Array<{ exists: boolean }>>`
+    SELECT EXISTS (SELECT 1 FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = 'packets' AND column_name = 'is_copy') AS exists
+  `;
+  if (!exists) {
+    console.log('Marking the packets heard by several gateways (once)...');
+    await sql.begin(async t => {
+      const tx = t as unknown as typeof sql; // the type loses its call signature
+      await tx`ALTER TABLE packets ADD COLUMN is_copy BOOLEAN`;
+      await tx`
+        UPDATE packets p SET is_copy = TRUE
+        FROM (
+          SELECT tableoid AS chunk, ctid AS row, timestamp, timestamp - LAG(timestamp) OVER (
+            PARTITION BY packet_type, COALESCE(dev_addr, dev_eui) COLLATE "C", f_cnt, frequency, spreading_factor, payload_size
+            ORDER BY timestamp) AS gap
+          FROM packets
+          WHERE packet_type IN ('data', 'join_request')
+        ) c
+        WHERE c.gap <= INTERVAL '2 seconds' AND p.timestamp = c.timestamp AND p.tableoid = c.chunk AND p.ctid = c.row
+      `;
+    });
+  }
+
+  // Per hour, device and channel: the airtime of the devices, each transmission once.
+  // device = the DevAddr of the data packets, the DevEUI of the join requests.
+  await sql`
+    CREATE MATERIALIZED VIEW IF NOT EXISTS packets_airtime_hourly
+    WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+    SELECT
+      time_bucket('1 hour', timestamp) AS hour,
+      packet_type = 'join_request' AS is_join,
+      CASE WHEN packet_type = 'data' THEN dev_addr ELSE dev_eui END AS device,
+      frequency,
+      SUM(airtime_us) AS airtime_us_sum
+    FROM packets
+    WHERE packet_type IN ('data', 'join_request') AND is_copy IS NOT TRUE
+    GROUP BY 1, 2, 3, 4
+  `;
+
+  // No full refresh at startup for these (40 s): created with their data, then kept
   // by the policy
-  for (const view of ['packets_device_hourly', 'packets_frames_hourly']) {
+  for (const view of ['packets_device_hourly', 'packets_frames_hourly', 'packets_airtime_hourly']) {
     await sql`
       SELECT add_continuous_aggregate_policy(${view}::regclass,
         start_offset      => INTERVAL '3 days',

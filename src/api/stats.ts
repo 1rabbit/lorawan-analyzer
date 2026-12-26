@@ -18,6 +18,7 @@ import {
   getCsDownlinkStats,
   type DeviceFilter,
 } from '../db/queries.js';
+import { getDevicesOverDutyCycle } from '../db/duty-cycle.js';
 
 // Parse prefixes string into DeviceFilter
 function parseDeviceFilter(filterMode: string, prefixes?: string): DeviceFilter | undefined {
@@ -169,6 +170,21 @@ export async function statsRoutes(fastify: FastifyInstance): Promise<void> {
     const groupName = request.query.group_name || null;
     const stats = await getDutyCycleStats(request.query.gateway_id || null, hours, deviceFilter, groupName);
     return { stats };
+  });
+
+  // Get the devices over the duty cycle limit of a European sub-band.
+  // devices is null when the network does not use these sub-bands.
+  fastify.get<{
+    Querystring: { hours?: string; filter_mode?: string; prefixes?: string; gateway_id?: string; group_name?: string; source?: string };
+  }>('/api/stats/duty-cycle/devices', async (request) => {
+    const devices = await getDevicesOverDutyCycle({
+      hours: parseInt(request.query.hours ?? '24', 10),
+      gatewayId: request.query.gateway_id || null,
+      groupName: request.query.group_name || null,
+      filter: parseDeviceFilter(request.query.filter_mode || 'all', request.query.prefixes),
+      known: request.query.source === 'chirpstack',
+    });
+    return { devices };
   });
 
   // Get duty cycle stats for a gateway (legacy endpoint)

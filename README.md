@@ -17,6 +17,7 @@ Real-time LoRaWAN traffic analyzer. Works with any LoRaWAN gateway on any LNS (C
 - **Session tracking** -- correlates join requests with subsequent data uplinks
 - **Optional login** -- public by default, one or several users set in `.env`
 - **Airtime calculation** -- per-packet, based on Semtech SX127x datasheet formulas
+- **Duty cycle check** -- lists the devices over the limit of an EU868 sub-band ([how it counts](#duty-cycle))
 
 ## Setup
 
@@ -172,6 +173,26 @@ id,name,alias,latitude,longitude
 
 If a gateway already exists in the database, only the CSV fields that are present overwrite existing values. The file is optional.
 
+### Duty Cycle
+
+The dashboard lists the devices whose airtime went over the limit of a European sub-band, the worst first; the page of a device shows every sub-band it uses. Nothing to configure. The list is hidden when there is no traffic in these sub-bands.
+
+| Sub-band | Limit |
+|---|---|
+| 863–865 MHz | 0.1 % |
+| 865–868 MHz | 1 % |
+| 868–868.6 MHz | 1 % |
+| 868.7–869.2 MHz | 0.1 % |
+| 869.4–869.65 MHz | 10 % |
+| 869.7–870 MHz | 1 % |
+
+- The figure is the airtime of the device over any 60 minutes (sliding, not the clock hour), join requests and retransmissions included.
+- A frame heard by several gateways counts once.
+- Only what the gateways heard is counted: a device in the list went over the limit, a device that is not in it may still have done so.
+- A device ChirpStack knows is followed by its DevEUI, even when it changes address or shares it. Any other device is known by its DevAddr only: two of them on the same address add up.
+- Packets are dated on arrival: a gateway that stores packets and sends them all at once makes its devices look busier than they were.
+- These are the general European limits. Other countries and other rules (listen before talk) are not known here.
+
 ### Hide Rules
 
 Suppress specific traffic from the UI:
@@ -215,6 +236,7 @@ Most endpoints accept `hours` (time window) and `gateway_id` (filter by gateway)
 | `GET /api/devices/:devaddr/signal-trends` | RSSI/SNR over time |
 | `GET /api/devices/:devaddr/distributions` | SF, frequency, gateway breakdown |
 | `GET /api/devices/:devaddr/packet-loss` | Missed packets / loss rate |
+| `GET /api/devices/:devaddr/duty-cycle` | Busiest hour and average per EU868 sub-band |
 
 ### Joins
 
@@ -232,6 +254,7 @@ Most endpoints accept `hours` (time window) and `gateway_id` (filter by gateway)
 | `GET /api/stats/operators` | Per-operator breakdown |
 | `GET /api/stats/timeseries` | Time series (accepts `interval`, `metric`, `group_by`) |
 | `GET /api/stats/duty-cycle` | Duty cycle stats |
+| `GET /api/stats/duty-cycle/devices` | Devices over the limit of an EU868 sub-band (`null` outside these sub-bands) |
 | `GET /api/stats/downlinks` | Downlink / TX ack stats |
 | `GET /api/packets/recent` | Recent packets (accepts `packet_types`, `rssi_min`, `rssi_max`) |
 | `GET /api/spectrum/:gw/channels` | Channel usage distribution |

@@ -52,7 +52,7 @@ function devAddrRangeSql(col: string, r: { prefix: number; mask: number }): stri
 }
 
 // The conditions on dev_addr alone, for rows that are all data packets
-function buildDevAddrConditions(filter?: DeviceFilter, alias: string = ''): string[] {
+export function buildDevAddrConditions(filter?: DeviceFilter, alias: string = ''): string[] {
   if (!filter) return [];
   const col = alias ? `${alias}.dev_addr` : 'dev_addr';
   const conditions: string[] = [];
@@ -89,7 +89,7 @@ type WindowSource = {
   airtimeCol: string;  // the column to SUM for the airtime
 };
 
-function hourlyWindowSql(hours: number): string {
+export function hourlyWindowSql(hours: number): string {
   return `hour >= time_bucket('1 hour', NOW() - make_interval(hours => ${hours}))`;
 }
 
@@ -161,7 +161,31 @@ type PacketRow = {
   f_port: number | null;
   confirmed: boolean | null;
   session_id: string | null;
+  is_copy: boolean | null;
 };
+
+// The same transmission heard by another gateway: same device, counter, channel, spreading
+// factor and size, within COPY_GAP_MS of the previous one. A retransmission comes later,
+// after the receive windows. Marked on arrival, so that an airtime can be summed without
+// comparing the packets with each other. Same rule in the migration, for the older rows.
+const COPY_GAP_MS = 2000;
+const lastHeard = new Map<string, number>();
+
+function isCopy(packet: ParsedPacket): boolean | null {
+  if (packet.packet_type !== 'data' && packet.packet_type !== 'join_request') return null;
+  const key = [packet.packet_type, packet.dev_addr ?? packet.dev_eui, packet.f_cnt, packet.frequency,
+    packet.spreading_factor, packet.payload_size].join('|');
+  const now = packet.timestamp.getTime();
+  const previous = lastHeard.get(key);
+  // Set again at the end of the map: it stays in order of time, the old ones first
+  lastHeard.delete(key);
+  lastHeard.set(key, now);
+  for (const [k, t] of lastHeard) {
+    if (now - t <= COPY_GAP_MS) break;
+    lastHeard.delete(k);
+  }
+  return previous !== undefined && now - previous <= COPY_GAP_MS;
+}
 
 let packetBuffer: PacketRow[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -219,6 +243,7 @@ export async function insertPacket(packet: ParsedPacket): Promise<void> {
     f_port: packet.f_port,
     confirmed: packet.confirmed,
     session_id: packet.session_id ?? null,
+    is_copy: isCopy(packet),
   });
 
   if (packetBuffer.length >= BATCH_SIZE) {
@@ -2042,8 +2067,11 @@ export async function flushCsPackets(): Promise<void> {
 }
 
 export async function insertCsPacket(event: ChirpStackUplinkEvent): Promise<void> {
+  // The event gives the application payload; on the air the frame also has its header and
+  // MIC (12 bytes) and the FPort when there is a payload. MAC commands are not known here.
+  const frameSize = event.payloadSize + (event.payloadSize > 0 ? 13 : 12);
   const airtime_us = event.spreadingFactor && event.bandwidth
-    ? calculateAirtime({ spreadingFactor: event.spreadingFactor, bandwidth: event.bandwidth, payloadSize: event.payloadSize })
+    ? calculateAirtime({ spreadingFactor: event.spreadingFactor, bandwidth: event.bandwidth, payloadSize: frameSize })
     : 0;
 
   csPacketBuffer.push({

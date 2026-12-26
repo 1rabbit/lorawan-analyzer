@@ -20,6 +20,7 @@ import {
   getCsDevicePacketLoss,
   getCsRecentPackets,
 } from '../db/queries.js';
+import { getDeviceDutyCycle, getCsDeviceDutyCycle } from '../db/duty-cycle.js';
 
 export async function deviceRoutes(fastify: FastifyInstance): Promise<void> {
   // Get device activity
@@ -112,6 +113,16 @@ export async function deviceRoutes(fastify: FastifyInstance): Promise<void> {
     const gatewayId = request.query.gateway_id || null;
     const loss = await getDevicePacketLoss(request.params.devaddr.toUpperCase(), hours, gatewayId);
     return { loss };
+  });
+
+  // Get device duty cycle per European sub-band, all gateways together
+  fastify.get<{
+    Params: { devaddr: string };
+    Querystring: { hours?: string };
+  }>('/api/devices/:devaddr/duty-cycle', async (request) => {
+    const hours = parseInt(request.query.hours ?? '24', 10);
+    const bands = await getDeviceDutyCycle(request.params.devaddr.toUpperCase(), hours);
+    return { bands };
   });
 
   // Get join requests grouped by JoinEUI
@@ -220,6 +231,16 @@ export async function deviceRoutes(fastify: FastifyInstance): Promise<void> {
     const hours = parseInt(request.query.hours ?? '24', 10);
     const loss = await getCsDevicePacketLoss(request.params.deveui.toUpperCase(), hours);
     return { loss };
+  });
+
+  // Get CS device duty cycle per European sub-band
+  fastify.get<{
+    Params: { deveui: string };
+    Querystring: { hours?: string };
+  }>('/api/cs-devices/:deveui/duty-cycle', async (request) => {
+    const hours = parseInt(request.query.hours ?? '24', 10);
+    const bands = await getCsDeviceDutyCycle(request.params.deveui.toUpperCase(), hours);
+    return { bands };
   });
 
   // Get recent CS device packets

@@ -79,7 +79,7 @@
             <div class="label">Total Airtime</div>
             <div id="stat-airtime" class="value">-</div>
           </div>
-          <div class="stat-card">
+          <div class="stat-card" title="Busiest hour, in the sub-band where the device is closest to its limit">
             <div class="label">Duty Cycle</div>
             <div id="stat-duty" class="value">-</div>
           </div>
@@ -99,6 +99,12 @@
             <div class="label">Gateways</div>
             <div id="stat-gateways" class="value">-</div>
           </div>
+        </div>
+
+        <!-- Duty cycle per European sub-band (hidden outside them) -->
+        <div id="duty-panel" class="panel mb-6 hidden">
+          <h3 class="panel-title" title="Airtime over any 60 minutes, per EU868 sub-band. A frame heard by several gateways counts once. Frames that no gateway heard are not counted.">Duty Cycle by Sub-band</h3>
+          <div id="duty-list" class="space-y-1"></div>
         </div>
 
         <!-- Charts Row 1: Signal -->

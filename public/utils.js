@@ -42,6 +42,22 @@ checkSession().then(user => {
   header.appendChild(button);
 });
 
+// ---- Duty cycle of a device in a European sub-band (the /duty-cycle answers) ----
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+}
+
+function formatDuty(percent) {
+  return percent > 0 && percent < 0.01 ? '<0.01%' : `${percent.toFixed(2)}%`;
+}
+
+// Red over the limit, yellow from half of it
+function dutyClass(row) {
+  if (row.over_limit) return 'duty-high';
+  return row.peak_percent >= row.limit_percent / 2 ? 'duty-medium' : 'duty-low';
+}
+
 // ---- Colour helpers (ported from iot-dashboard) ----
 
 function interpolateColor(c1, c2, ratio) {

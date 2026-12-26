@@ -192,12 +192,6 @@ async function loadDeviceData() {
     document.getElementById('stat-packets').textContent = formatNumber(profile.packet_count);
     document.getElementById('stat-airtime').textContent = formatAirtime(profile.total_airtime_ms || 0);
 
-    // Calculate duty cycle: airtime / time window
-    const timeWindowMs = selectedHours * 3600 * 1000;
-    const dutyCyclePercent = timeWindowMs > 0 ? ((profile.total_airtime_ms || 0) / timeWindowMs) * 100 : 0;
-    const dutyClass = dutyCyclePercent >= 1 ? 'duty-high' : dutyCyclePercent >= 0.1 ? 'duty-medium' : 'duty-low';
-    document.getElementById('stat-duty').innerHTML = `<span class="${dutyClass}">${formatPercent(dutyCyclePercent)}</span>`;
-
     document.getElementById('stat-interval').textContent = avgInterval > 0 ? formatInterval(avgInterval) : '-';
 
     const rssiEl = document.getElementById('stat-rssi');
@@ -222,6 +216,7 @@ async function loadDeviceData() {
     renderLossChart(fcntTimeline);
     renderIntervalChart(intervals);
     loadRecentPacketsForDevice();
+    loadDutyCycle(`/api/devices/${devAddr}/duty-cycle`);
 
     // Packet loss stats
     document.getElementById('stat-loss').textContent = `${loss.loss_percent.toFixed(1)}%`;
@@ -281,11 +276,6 @@ async function loadCsDeviceData() {
     document.getElementById('stat-packets').textContent = formatNumber(profile.packet_count);
     document.getElementById('stat-airtime').textContent = formatAirtime(profile.total_airtime_ms || 0);
 
-    const timeWindowMs = selectedHours * 3600 * 1000;
-    const dutyCyclePercent = timeWindowMs > 0 ? ((profile.total_airtime_ms || 0) / timeWindowMs) * 100 : 0;
-    const dutyClass = dutyCyclePercent >= 1 ? 'duty-high' : dutyCyclePercent >= 0.1 ? 'duty-medium' : 'duty-low';
-    document.getElementById('stat-duty').innerHTML = `<span class="${dutyClass}">${formatPercent(dutyCyclePercent)}</span>`;
-
     document.getElementById('stat-interval').textContent = avgInterval > 0 ? formatInterval(avgInterval) : '-';
 
     const rssiEl = document.getElementById('stat-rssi');
@@ -314,11 +304,41 @@ async function loadCsDeviceData() {
     renderLossChart(fcntTimeline);
     renderIntervalChart(intervals);
     loadCsRecentPacketsForDevice();
+    loadDutyCycle(`/api/cs-devices/${devEui}/duty-cycle`);
   } catch (e) {
     console.error('Failed to load CS device data:', e);
     document.getElementById('loading').classList.add('hidden');
     document.getElementById('error').classList.remove('hidden');
     document.getElementById('error').textContent = 'Failed to load device data';
+  }
+}
+
+// Per European sub-band, all gateways together: the busiest hour against the limit
+async function loadDutyCycle(path) {
+  const stat = document.getElementById('stat-duty');
+  const panel = document.getElementById('duty-panel');
+  try {
+    const { bands } = await api(`${path}?hours=${selectedHours}`);
+    panel.classList.toggle('hidden', bands.length === 0);
+    // The worst comes first
+    stat.innerHTML = bands.length ? `<span class="${dutyClass(bands[0])}">${formatDuty(bands[0].peak_percent)}</span>` : '-';
+    // An address shared by several devices: say which one each line is about
+    const shared = new Set(bands.map(b => b.dev_eui)).size > 1;
+    document.getElementById('duty-list').innerHTML = bands.map(b => `
+      <div class="breakdown-row">
+        <div class="flex items-center justify-between mb-1">
+          <span class="text-sm font-medium">${b.band}${shared ? ` <span class="text-xs text-gray-400">${escapeHtml(b.device_name || b.dev_eui || 'device unknown')}</span>` : ''}</span>
+          <span class="text-xs text-gray-400">busiest hour <span class="${dutyClass(b)}">${formatDuty(b.peak_percent)}</span> (${b.peak_frames} frame${b.peak_frames === 1 ? '' : 's'}) · average ${formatDuty(b.average_percent)} · limit ${b.limit_percent}%</span>
+        </div>
+        <div class="breakdown-bar">
+          <div class="breakdown-bar-fill ${dutyClass(b)}" style="width: ${Math.min(100, b.peak_percent / b.limit_percent * 100)}%; background: currentColor"></div>
+        </div>
+      </div>
+    `).join('');
+  } catch (e) {
+    console.error('Failed to load duty cycle:', e);
+    panel.classList.add('hidden');
+    stat.textContent = '-';
   }
 }
 
@@ -783,14 +803,6 @@ async function loadRecentPacketsForDevice() {
 }
 
 // Formatters
-function formatPercent(p) {
-  if (p === 0) return '0%';
-  if (p >= 1) return `${p.toFixed(2)}%`;
-  if (p >= 0.01) return `${p.toFixed(3)}%`;
-  if (p >= 0.001) return `${p.toFixed(4)}%`;
-  return `${p.toFixed(5)}%`;
-}
-
 function formatAirtime(ms) {
   if (ms < 1000) return `${ms.toFixed(0)}ms`;
   if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;

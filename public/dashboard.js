@@ -374,6 +374,7 @@ function loadAllData() {
   } else {
     loadDeviceBreakdown();
   }
+  loadDutyCycleList();
   loadChannelChart();
   loadSFChart();
   loadRecentJoins();
@@ -801,6 +802,55 @@ async function loadDeviceBreakdown() {
     deviceListContainer.innerHTML = '<div class="text-red-500 text-sm">Failed to load</div>';
     operatorContainer.innerHTML = '<div class="text-red-500 text-sm">Failed to load</div>';
     summaryContainer.innerHTML = '<div class="text-red-500 text-sm">Failed to load</div>';
+  }
+}
+
+// Devices over the limit of a European sub-band, the worst first
+async function loadDutyCycleList() {
+  const params = new URLSearchParams({ hours: selectedHours, ...getFilterParams() });
+  if (selectedGateway) params.set('gateway_id', selectedGateway);
+  else if (selectedGroup) params.set('group_name', selectedGroup);
+
+  const panel = document.getElementById('duty-panel');
+  const list = document.getElementById('duty-list');
+  try {
+    const { devices } = await api(`/api/stats/duty-cycle/devices?${params}`);
+    // null: no traffic in the European sub-bands, these limits do not apply
+    panel.classList.toggle('hidden', !devices);
+    if (!devices) return;
+    if (devices.length === 0) {
+      list.innerHTML = '<div class="text-gray-500 text-sm text-center py-4">No device over the limit</div>';
+      return;
+    }
+    list.innerHTML = devices.map(d => {
+      const target = filter.mode === 'chirpstack' ? { eui: d.dev_eui } : d.dev_addr ? { addr: d.dev_addr } : null;
+      const query = target && new URLSearchParams({ ...Object.fromEntries(new URLSearchParams(location.search)), ...target });
+      const sf = d.min_sf === d.max_sf ? `SF${d.min_sf}` : `SF${d.min_sf}-${d.max_sf}`;
+      const id = d.dev_addr || `${d.dev_eui} (joins)`;
+      return `
+        <a class="device-detail-item ${isMyDevice(d.dev_addr) ? 'mine' : ''}" ${query ? `href="device.html?${escapeHtml(query)}"` : ''}>
+          <div class="device-detail-main">
+            <span class="device-addr">${escapeHtml(d.device_name || id)}</span>
+            ${d.device_name ? `<span class="device-interval">${escapeHtml(id)}</span>` : ''}
+            <span class="device-operator" style="color: ${getOperatorColor(d.operator)}">${escapeHtml(d.operator || '?')}</span>
+            <span class="device-sf">${sf}</span>
+          </div>
+          <div class="device-detail-stats">
+            <span class="device-sf">${d.band}</span>
+            <div class="device-signal-group" title="Airtime over the busiest 60 minutes, and the limit of the sub-band">
+              <span class="signal-label">Busiest hour</span>
+              <span class="signal-val duty-high">${formatDuty(d.peak_percent)}</span>
+              <span class="signal-label">limit ${d.limit_percent}%</span>
+            </div>
+            <span class="device-packets">${d.peak_frames} frames/h</span>
+            <span class="device-lastseen" title="Last time over the limit">${formatLastSeen(d.last_over)}</span>
+          </div>
+        </a>
+      `;
+    }).join('');
+  } catch (e) {
+    console.error('Duty cycle list error:', e);
+    list.innerHTML = '<div class="text-red-500 text-sm">Failed to load</div>';
   }
 }
 
