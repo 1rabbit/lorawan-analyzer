@@ -6,6 +6,8 @@ Real-time LoRaWAN traffic analyzer. Works with any LoRaWAN gateway on any LNS (C
 
 ![Live Feed](assets/live.png)
 
+*Made-up network: every gateway, device and figure in these screenshots is invented. Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.*
+
 ## Features
 
 - **Dashboard** -- gateway tabs, operator/device tree, traffic charts, channel/SF distribution, duty cycle, device breakdown
@@ -158,17 +160,18 @@ The primary `[mqtt]` section is always connected. Each `[[mqtt_servers]]` entry 
 Place `data/gateways.csv` (next to `docker-compose.yml`) to pre-seed gateway names and map coordinates. Gateways are registered at startup, so named tabs appear immediately even before any packets arrive.
 
 ```csv
-id,name,alias,latitude,longitude
-0016c001f184aa22,wifx,backyard pole,46.9480,7.4474
-0016c001f1137226,sensecap,roof panel,,
-7076ff0056071e21,kerlink0,,,
+id,name,alias,group,latitude,longitude
+020000fffe000001,town-hall,roof mast,city,46.9480,7.4474
+020000fffe000002,water-tower,,city,,
+020000fffe000003,north-hill,,,,
 ```
 
 | Column | Required | Description |
 |--------|----------|-------------|
 | `id` | yes | Gateway EUI (hex, lowercase) |
 | `name` | no | Display label (falls back to raw ID if blank) |
-| `alias` | no | Reserved |
+| `alias` | no | Second label, shown with the gateway's details |
+| `group` | no | Group name, for the group filter |
 | `latitude` / `longitude` | no | Both required to place a map pin |
 
 If a gateway already exists in the database, only the CSV fields that are present overwrite existing values. The file is optional.
@@ -296,4 +299,4 @@ Frontend files (`public/`) are volume-mounted -- changes apply on browser refres
 
 ## License
 
-MIT
+[MIT](LICENSE)
