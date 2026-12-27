@@ -7,6 +7,8 @@ services:
       POSTGRES_PASSWORD: lorawan
     volumes:
       - ./data/postgres:/var/lib/postgresql/data
+    # Shared by the workers of a query: a few heavy ones at once fill Docker's 64 MB
+    shm_size: 256mb
     networks:
       - internal
     healthcheck:

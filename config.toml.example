@@ -19,6 +19,9 @@ password = ""
 # Message format: "protobuf" (default, ChirpStack v4) or "json" (ChirpStack v3 / JSON marshaler)
 format = "protobuf"
 
+# What to subscribe to (optional): everything by default
+# topic = "eu868/#"
+
 # Custom operator mappings (optional, higher priority than built-in LoRa Alliance NetID database)
 # Use these to label your own networks or operators not yet in the built-in database.
 #
