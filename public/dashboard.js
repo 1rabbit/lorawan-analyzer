@@ -187,8 +187,6 @@ function showDutyCycles({ devices }) {
   }).join('') || emptyHtml('No device over the limit'));
 }
 
-// All of them come, so that the search finds any; the list shows the first ones
-const MAX_ROWS = 500;
 let devices = [];
 
 function showDevices() {
@@ -196,9 +194,8 @@ function showDevices() {
   const found = devices.filter(d =>
     [d.dev_addr, d.dev_eui, d.device_name, d.operator, d.application_id].join(' ').toLowerCase().includes(search));
   const chirpstack = view.mode === 'chirpstack';
-  const more = found.length - MAX_ROWS;
-  put('device-list', found.slice(0, MAX_ROWS).map(chirpstack ? chirpstackRow : gatewayRow).join('')
-    + (more > 0 ? emptyHtml(`${more} more: search to find them`) : '')
+  const more = moreText(found.length);
+  put('device-list', found.slice(0, MAX_SHOWN).map(chirpstack ? chirpstackRow : gatewayRow).join('') + (more && emptyHtml(more))
     || emptyHtml(chirpstack
       ? 'No ChirpStack devices found. Publish to <code>application/+/device/+/event/up</code> to see data here.' : 'No devices'));
   showSummary(found);
@@ -257,7 +254,7 @@ function showSummary(devices) {
 const failed = id => () => put(id, FAILED_HTML);
 
 function loadDevices() {
-  load('devices', [['devices', { ...params(), ...rssiParams(), limit: 10_000 }]], answer => {
+  load('devices', [['devices', { ...params(), ...rssiParams(), limit: ALL }]], answer => {
     devices = answer.devices;
     showDevices();
   }, failed('device-list'));

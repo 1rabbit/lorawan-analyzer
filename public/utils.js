@@ -367,6 +367,11 @@ function liveSocket(onPacket, onBack) {
 const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const hrefHtml = url => (url ? `href="${escapeHtml(url)}"` : '');
 
+// A list shows its first ones only; the search goes through all of them
+const ALL = 10_000;           // the most the server gives
+const MAX_SHOWN = 500;
+const moreText = count => (count > MAX_SHOWN ? `${count - MAX_SHOWN} more: search to find them` : '');
+
 const emptyHtml = text => `<div class="text-gray-500 text-sm text-center py-4">${text}</div>`;
 const FAILED_HTML = '<div class="text-red-500 text-sm">Failed to load</div>';
 

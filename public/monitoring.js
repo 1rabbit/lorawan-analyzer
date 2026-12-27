@@ -117,7 +117,8 @@ function showCards() {
     const text = kind.text(item).join(' ').toLowerCase();
     return searches.length === 0 || searches.some(words => words.every(word => text.includes(word)));
   };
-  const shown = items.filter(item => (isDevices || inGroup(item)) && found(item)).sort(SORTS[view.sort] ?? SORTS.seen);
+  const all = items.filter(item => (isDevices || inGroup(item)) && found(item)).sort(SORTS[view.sort] ?? SORTS.seen);
+  const shown = all.slice(0, MAX_SHOWN);
 
   const ids = new Set(shown.map(kind.id));
   for (const [id, { el }] of cards) {
@@ -133,13 +134,14 @@ function showCards() {
     // Only the cards out of their place move
     if (grid.children[i] !== card.el) grid.insertBefore(card.el, grid.children[i] ?? null);
   });
-  showEmpty('No results');
+  showNote(cards.size > 0 ? moreText(all.length) : 'No results');
 }
 
-function showEmpty(text) {
-  const empty = document.getElementById('monitoring-empty');
-  empty.textContent = text;
-  empty.classList.toggle('hidden', cards.size > 0);
+// Under the cards, or in their place
+function showNote(text) {
+  const note = document.getElementById('monitoring-note');
+  note.textContent = text;
+  note.classList.toggle('hidden', !text);
 }
 
 // ---- Loading, then live ----
@@ -155,14 +157,14 @@ function show(answer) {
 }
 
 function reload() {
-  const failed = () => showEmpty('Failed to load');
+  const failed = () => { if (cards.size === 0) showNote('Failed to load'); };
   // For the groups too
   load('gateways', [['gateways', { hours: view.hours }]], answer => {
     gateways = answer.gateways;
     showGroups();
     if (!isDevices) show(gateways);
   }, failed);
-  if (isDevices) load('devices', [['devices', { hours: view.hours, ...scope() }]], ({ devices }) => show(devices), failed);
+  if (isDevices) load('devices', [['devices', { hours: view.hours, ...scope(), limit: ALL }]], ({ devices }) => show(devices), failed);
 }
 
 function onPacket(packet) {
