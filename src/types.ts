@@ -1,24 +1,16 @@
 export interface Config {
   mqtt: MqttConfig;
+  mqtt_servers: MqttConfig[];   // more brokers, beside the first one
   postgres: PostgresConfig;
   api: ApiConfig;
   operators: OperatorMapping[];
   hide_rules: HideRule[];
-  mqtt_servers?: MqttServerConfig[];
 }
 
 export interface MqttConfig {
   server: string;
   username: string;
   password: string;
-  topic: string;
-  format: 'protobuf' | 'json';
-}
-
-export interface MqttServerConfig {
-  server: string;
-  username?: string;
-  password?: string;
   topic: string;
   format: 'protobuf' | 'json';
 }
@@ -32,7 +24,7 @@ export interface ApiConfig {
 }
 
 export interface OperatorMapping {
-  prefix?: string | string[];
+  prefix?: string | string[];   // none: only gives its color to a name (a ChirpStack application)
   name: string;
   priority?: number;
   known_devices?: boolean;
@@ -45,50 +37,149 @@ export interface HideRule {
   description?: string;
 }
 
+export interface MyDeviceRange {
+  type: 'dev_addr';
+  prefix: string;
+  description?: string;
+}
+
+// By DevAddr: the devices of these prefixes, or all the others
+export interface DeviceFilter {
+  mode: 'owned' | 'foreign';
+  prefixes: Array<{ prefix: number; mask: number }>;
+}
+
+// What a request asks about
+export interface Scope {
+  hours: number;
+  gatewayId: string | null;     // null: all the gateways, or those of the group
+  groupName: string | null;     // '__none__': the gateways without a group
+  filter: DeviceFilter | null;
+  chirpstack: boolean;          // the ChirpStack devices, from their application events
+}
+
+// What a frame says of the gateway that received it
+export interface GatewayInfo {
+  name?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+export type PacketType = 'data' | 'join_request' | 'downlink' | 'tx_ack';
+
+// A frame seen at a gateway: one row of the packets table
 export interface ParsedPacket {
   timestamp: Date;
   gateway_id: string;
-  gateway_name?: string | null;
-  packet_type: 'data' | 'join_request' | 'downlink' | 'tx_ack';
+  border_gateway_id: string | null;   // relayed by a mesh: the border gateway, gateway_id is the relay
+  packet_type: PacketType;
   dev_addr: string | null;
   join_eui: string | null;
   dev_eui: string | null;
-  operator: string;
-  frequency: number;
+  operator: string;                   // tx_ack: the name of the status
+  frequency: number;                  // Hz
   spreading_factor: number | null;
-  bandwidth: number;
+  bandwidth: number;                  // Hz
   rssi: number;
   snr: number;
   payload_size: number;
   airtime_us: number;
-  f_cnt: number | null;
-  f_port: number | null;
-  confirmed: boolean | null;  // true for confirmed uplink/downlink, false for unconfirmed, null for other types
-  session_id?: string | null;
-  border_gateway_id?: string | null;  // Set when packet was relayed; holds the border gateway EUI
+  f_cnt: number | null;               // downlink and tx_ack: the id of the downlink
+  f_port: number | null;              // tx_ack: the code of the status
+  confirmed: boolean | null;
+  session_id: string | null;
+  is_copy: boolean | null;            // the same transmission, already heard by another gateway
 }
 
+// What the live feed sends to the pages
 export interface LivePacket {
   timestamp: number;
-  gateway_id: string;
+  gateway_id: string;                 // '' when the event does not say which one
   gateway_name?: string;
-  type: 'data' | 'join_request' | 'downlink' | 'tx_ack';
+  border_gateway_id?: string;
+  type: PacketType;
   dev_addr?: string;
-  f_cnt?: number;
-  f_port?: number;
-  join_eui?: string;
   dev_eui?: string;
+  join_eui?: string;
+  device_name?: string;
   operator: string;
   data_rate: string;
-  frequency: number;
+  frequency: number;                  // MHz
   snr: number;
   rssi: number;
   payload_size: number;
   airtime_ms: number;
-  tx_status?: string;  // For tx_ack packets
-  confirmed?: boolean;  // For data/downlink packets
-  border_gateway_id?: string;  // Set when packet was relayed via a mesh relay
+  f_cnt?: number;
+  f_port?: number;
+  confirmed?: boolean;
+  tx_status?: string;
+  source?: 'chirpstack';
 }
+
+// ChirpStack's application events
+interface ChirpStackEventBase {
+  devEui: string;
+  deviceName: string;
+  applicationId: string;
+  applicationName: string | null;
+  timestamp: Date;
+}
+
+export interface ChirpStackUplinkEvent extends ChirpStackEventBase {
+  type: 'up';
+  devAddr: string | null;
+  gatewayIds: string[];
+  rssi: number;
+  snr: number;
+  frequency: number;                  // Hz
+  spreadingFactor: number | null;
+  bandwidth: number;                  // Hz
+  payloadSize: number;                // of the application, without the LoRaWAN header
+  airtimeUs: number;
+  fCnt: number | null;
+  fPort: number | null;
+  confirmed: boolean | null;
+}
+
+// A gateway sent the downlink
+export interface ChirpStackTxAckEvent extends ChirpStackEventBase {
+  type: 'txack';
+  gatewayId: string | null;
+  frequency: number;
+  spreadingFactor: number | null;
+  bandwidth: number;
+  fCntDown: number | null;
+}
+
+// The device acknowledged a confirmed downlink, or did not
+export interface ChirpStackAckEvent extends ChirpStackEventBase {
+  type: 'ack';
+  acknowledged: boolean;
+  fCntDown: number | null;
+}
+
+// A downlink put in the queue of a device (it carries no name)
+export interface ChirpStackDownlinkEvent extends ChirpStackEventBase {
+  type: 'down';
+  confirmed: boolean;
+  fPort: number | null;
+  payloadSize: number;
+}
+
+export type ChirpStackEvent =
+  ChirpStackUplinkEvent | ChirpStackTxAckEvent | ChirpStackAckEvent | ChirpStackDownlinkEvent;
+
+// A device of ChirpStack, as its last uplink described it
+export interface ChirpStackDevice {
+  dev_eui: string;
+  dev_addr: string | null;
+  device_name: string;
+  application_id: string;
+  application_name: string | null;
+}
+
+// The answers of the API. packet_count counts the receptions: a frame heard by three gateways
+// is three packets.
 
 export interface GatewayStats {
   gateway_id: string;
@@ -97,11 +188,11 @@ export interface GatewayStats {
   group_name: string | null;
   first_seen: Date;
   last_seen: Date;
+  latitude: number | null;
+  longitude: number | null;
   packet_count: number;
   unique_devices: number;
   total_airtime_ms: number;
-  latitude: number | null;
-  longitude: number | null;
 }
 
 export interface OperatorStats {
@@ -111,37 +202,40 @@ export interface OperatorStats {
   total_airtime_ms: number;
 }
 
+export interface DeviceStats {
+  dev_addr: string;
+  dev_eui?: string;                   // ChirpStack devices, with the four below
+  device_name?: string;
+  application_id?: string;
+  application_name?: string | null;
+  operator: string;
+  packet_count: number;
+  last_seen: Date;
+  avg_rssi: number;
+  min_rssi: number | null;            // null: not kept for the ChirpStack devices
+  max_rssi: number | null;
+  avg_snr: number;
+  min_snr: number | null;
+  max_snr: number | null;
+  min_sf: number | null;
+  max_sf: number | null;
+  avg_interval_s: number;             // between two frames sent, heard or not
+  missed_packets: number;
+  loss_percent: number;               // of the frames
+}
+
+export interface LossStats {
+  total_received: number;
+  total_expected: number;
+  total_missed: number;
+  loss_percent: number;
+  per_gateway: Array<{ gateway_id: string; received: number; missed: number; loss_percent: number }>;
+}
+
 export interface TimeSeriesPoint {
   timestamp: Date;
   value: number;
   group?: string;
-}
-
-export interface MyDeviceRange {
-  type: 'dev_addr' | 'join_eui';
-  prefix: string;
-  description?: string;
-}
-
-
-export interface DeviceProfile {
-  dev_addr: string;
-  operator: string;
-  first_seen: string;
-  last_seen: string;
-  packet_count: number;
-  total_airtime_ms: number;
-  avg_rssi: number;
-  avg_snr: number;
-}
-
-export interface JoinEuiGroup {
-  join_eui: string;
-  operator: string;
-  total_attempts: number;
-  unique_dev_euis: number;
-  first_seen: string;
-  last_seen: string;
 }
 
 export interface SpectrumStats {
@@ -151,124 +245,9 @@ export interface SpectrumStats {
   tx_duty_cycle_percent: number;
 }
 
-export interface ChannelStats {
-  frequency: number;
-  packet_count: number;
-  airtime_us: number;
-  usage_percent: number;
-}
-
-export interface SFStats {
-  spreading_factor: number;
-  packet_count: number;
-  airtime_us: number;
-  usage_percent: number;
-}
-
-export interface TreeOperator {
-  operator: string;
-  device_count: number;
-  packet_count: number;
-  airtime_ms: number;
-}
-
-export interface TreeDevice {
-  dev_addr: string;
-  packet_count: number;
-  last_seen: string;
-  avg_rssi: number;
-  avg_snr: number;
-}
-
-export interface FCntTimelinePoint {
-  timestamp: string;
-  f_cnt: number;
-  gap: boolean;
-}
-
-export interface IntervalHistogram {
-  interval_seconds: number;
-  count: number;
-}
-
-export interface SignalTrendPoint {
-  timestamp: string;
-  avg_rssi: number;
-  avg_snr: number;
-  packet_count: number;
-}
-
-export interface DistributionItem {
-  key: string;
-  value: number;
-  count: number;
-}
-
-export interface ChirpStackUplinkEvent {
-  devEui: string;
-  devAddr: string | null;
-  deviceName: string;
-  applicationId: string;
-  applicationName: string | null;
-  rssi: number;
-  snr: number;
-  dr: number | null;
-  frequency: number;  // Hz
-  spreadingFactor: number | null;
-  bandwidth: number;  // Hz
-  payloadSize: number;
-  fCnt: number | null;
-  fPort: number | null;
-  confirmed: boolean | null;
-  timestamp: Date;
-}
-
-export interface CsDevice {
-  dev_eui: string;
-  dev_addr: string | null;
-  device_name: string;
-  application_id: string;
-  application_name: string | null;
-  last_seen: string;
-  packet_count: number;
-  avg_rssi: number | null;
-  avg_snr: number | null;
-  loss_percent: number;
-}
-
-// ChirpStack downlink command (application/.../command/down)
-export interface ChirpStackDownlinkEvent {
-  devEui: string;
-  applicationId: string;
-  confirmed: boolean;
-  fPort: number | null;
-  payloadSize: number;
-  timestamp: Date;
-}
-
-// ChirpStack TX-ACK event (application/.../event/txack)
-export interface ChirpStackTxAckEvent {
-  devEui: string;
-  deviceName: string;
-  applicationId: string;
-  applicationName: string | null;
-  downlinkId: number | null;
-  fCntDown: number | null;
-  gatewayId: string | null;
-  frequency: number;          // Hz
-  spreadingFactor: number | null;
-  bandwidth: number;          // Hz
-  power: number | null;
-  timestamp: Date;
-}
-
-// ChirpStack ACK event (application/.../event/ack) — confirmed downlink acknowledged by device
-export interface ChirpStackAckEvent {
-  devEui: string;
-  deviceName: string;
-  applicationId: string;
-  applicationName: string | null;
-  acknowledged: boolean;
-  fCntDown: number | null;
-  timestamp: Date;
+export interface DownlinkStats {
+  downlinks: number;
+  tx_ack_ok: number;
+  tx_ack_failed: number;
+  tx_ack_duty_cycle: number;
 }

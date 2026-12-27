@@ -1,219 +1,131 @@
-import path from 'path';
-import fs from 'fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { loadConfig } from './config.js';
-import { initPostgres, closePostgres } from './db/index.js';
+import { closePostgres, initPostgres } from './db/index.js';
 import { runMigrations } from './db/migrations.js';
-import { insertPacket, flushPackets, upsertGateway, getCustomOperators, insertCsPacket, upsertCsDevice, flushCsPackets, getCsDevicesForCache } from './db/queries.js';
-import { connectMqtt, onPacket, onGatewayLocation, disconnectMqtt, onChirpStackUplink, onChirpStackTxAck, onChirpStackAck, onChirpStackDownlink } from './mqtt/consumer.js';
-import { initOperatorPrefixes } from './operators/prefixes.js';
+import { loadGateways, updateGateway } from './db/gateways.js';
+import { getChirpStackDevices } from './db/devices.js';
+import { getLastSessions } from './db/packets.js';
+import { getCustomOperators } from './db/settings.js';
+import { flushWrites, insertChirpStackUplink, insertPacket } from './db/write.js';
+import { connectMqtt, disconnectMqtt, type MqttHandlers } from './mqtt/consumer.js';
+import { setOperators } from './operators/prefixes.js';
+import { markCopy } from './session/copies.js';
+import { SessionTracker, STALE_HOURS } from './session/tracker.js';
 import { startApi } from './api/index.js';
-import { broadcastCsUplink, broadcastCsTxAck, broadcastCsAck, broadcastCsDownlink, updateCsDeviceCache } from './websocket/live.js';
-import { SessionTracker } from './session/tracker.js';
-import type { ParsedPacket, MyDeviceRange, OperatorMapping } from './types.js';
+import { broadcastChirpStack, broadcastPacket, rememberDevice } from './websocket/live.js';
+import type { ChirpStackEvent, GatewayInfo, MyDeviceRange, OperatorMapping, ParsedPacket } from './types.js';
 
-const CONFIG_PATH = process.env.CONFIG_PATH ?? './config.toml';
+const CONFIG_PATH = resolve(process.env.CONFIG_PATH ?? './config.toml');
 
-async function seedGatewaysFromCsv(csvPath: string): Promise<void> {
-  if (!fs.existsSync(csvPath)) return;
-  const lines = fs.readFileSync(csvPath, 'utf8').trim().split('\n');
-  for (const line of lines.slice(1)) {
-    const [id, name, alias, group, lat, lng] = line.split(',').map(s => s.trim());
-    if (!id) continue;
-    const location = (lat && lng)
-      ? { latitude: parseFloat(lat), longitude: parseFloat(lng) }
-      : null;
-    await upsertGateway(id, name || null, location, alias || null, group || null);
+async function main(): Promise<void> {
+  console.log('LoRaWAN Analyzer starting...');
+  const config = loadConfig(CONFIG_PATH);
+
+  initPostgres(config.postgres);
+  await runMigrations();
+
+  await loadGateways();
+  await seedGateways(resolve(dirname(CONFIG_PATH), 'data', 'gateways.csv'));
+  for (const device of await getChirpStackDevices()) rememberDevice(device);
+
+  // Those of the API, then those of config.toml
+  const reloadOperators = async () => setOperators([...await getCustomOperators(), ...config.operators]);
+  await reloadOperators();
+
+  const tracker = new SessionTracker();
+  tracker.restore(await getLastSessions(STALE_HOURS));
+
+  const handlers: MqttHandlers = {
+    packet(packet, gateway) {
+      tracker.process(packet);
+      markCopy(packet);
+      insertPacket(packet);
+      broadcastPacket(packet);
+      // A relayed packet: what the frame says of its gateway is about the border one
+      seen(packet.border_gateway_id ?? packet.gateway_id, gateway);
+      if (packet.border_gateway_id) seen(packet.gateway_id, null);
+      logPacket(packet);
+    },
+    gateway: seen,
+    chirpstack(event) {
+      if (event.type === 'up') insertChirpStackUplink(event);
+      broadcastChirpStack(event);
+      logEvent(event);
+    },
+  };
+  for (const server of [config.mqtt, ...config.mqtt_servers]) connectMqtt(server, handlers);
+
+  await startApi(config.api.bind, { knownDevices: knownDevices(config.operators), reloadOperators });
+  console.log('LoRaWAN Analyzer running');
+
+  const shutdown = async () => {
+    console.log('Shutting down...');
+    tracker.stop();
+    await disconnectMqtt();
+    await flushWrites();
+    await closePostgres();
+    process.exit(0);
+  };
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => shutdown().catch(fatal));
+  }
+}
+
+// id,name,alias,group,latitude,longitude
+async function seedGateways(csvPath: string): Promise<void> {
+  if (!existsSync(csvPath)) return;
+  for (const line of readFileSync(csvPath, 'utf8').trim().split('\n').slice(1)) {
+    const [id, name, alias, group, latitude, longitude] = line.split(',').map(s => s.trim());
+    const place = [latitude, longitude].map(parseFloat);
+    if (id) {
+      await updateGateway(id, {
+        name: name || null,
+        alias: alias || null,
+        group_name: group || null,
+        ...(!place.some(isNaN) && { latitude: place[0], longitude: place[1] }),
+      }, false);
+    }
   }
   console.log(`Seeded gateways from ${csvPath}`);
 }
 
-function buildKnownDeviceRanges(operators: OperatorMapping[]): MyDeviceRange[] {
-  const ranges: MyDeviceRange[] = [];
-
-  for (const op of operators) {
-    if (!op.known_devices || !op.prefix) continue;
-    const prefixes = Array.isArray(op.prefix) ? op.prefix : [op.prefix];
-    for (const prefix of prefixes) {
-      ranges.push({
-        type: 'dev_addr',
-        prefix,
-        description: op.name,
-      });
-    }
-  }
-
-  return ranges;
+function knownDevices(operators: OperatorMapping[]): MyDeviceRange[] {
+  return operators
+    .filter(operator => operator.known_devices && operator.prefix)
+    .flatMap(({ prefix, name }) => [prefix!].flat().map(p => ({ type: 'dev_addr' as const, prefix: p, description: name })));
 }
 
-async function main(): Promise<void> {
-  console.log('LoRaWAN Analyzer starting...');
-
-  // Load configuration
-  const config = loadConfig(CONFIG_PATH);
-  console.log('Configuration loaded');
-
-  // Initialize Postgres
-  initPostgres(config.postgres);
-  console.log(`Postgres client initialized: ${config.postgres.url}`);
-
-  // Run migrations
-  await runMigrations();
-
-  // Pre-populate CS device cache from DB (for devAddr→devEui reverse lookup)
-  const cachedDevices = await getCsDevicesForCache();
-  for (const d of cachedDevices) {
-    updateCsDeviceCache(d.dev_eui, d.device_name, d.application_id, d.application_name, d.dev_addr);
-  }
-  console.log(`Pre-populated CS device cache: ${cachedDevices.length} devices`);
-
-  // Seed gateway names from gateways.csv if present
-  const csvPath = path.resolve(path.dirname(path.resolve(CONFIG_PATH)), 'data', 'gateways.csv');
-  await seedGatewaysFromCsv(csvPath);
-
-  // Load custom operators from DB and config
-  const dbOperators = await getCustomOperators();
-  const allOperators = [...dbOperators, ...config.operators];
-  initOperatorPrefixes(allOperators);
-  console.log(`Loaded ${allOperators.length} custom operator mappings`);
-
-  // Initialize session tracker
-  const sessionTracker = new SessionTracker();
-  sessionTrackerRef = sessionTracker;
-
-  // Connect to MQTT (non-blocking, auto-reconnects)
-  connectMqtt(config.mqtt);
-  for (const srv of config.mqtt_servers ?? []) {
-    connectMqtt(srv);
-  }
-
-  // Handle incoming packets
-  onPacket(async (packet: ParsedPacket, gatewayLocation) => {
-    try {
-      // Enrich packet with session tracking
-      const sessionResult = sessionTracker.processPacket(packet);
-      if (sessionResult.session_id) {
-        packet.session_id = sessionResult.session_id;
-      }
-      if (sessionResult.dev_eui && !packet.dev_eui) {
-        packet.dev_eui = sessionResult.dev_eui;
-      }
-
-      // Insert packet into database
-      await insertPacket(packet);
-
-      // Update gateway (with location and name if available from uplink metadata)
-      await upsertGateway(packet.gateway_id, gatewayLocation?.name ?? null, gatewayLocation);
-
-      // If packet was relayed, also track the border gateway
-      if (packet.border_gateway_id) {
-        await upsertGateway(packet.border_gateway_id, null, null);
-      }
-
-      // Log packet info
-      let info: string;
-      let logLine: string;
-
-      if (packet.packet_type === 'data') {
-        info = `DevAddr=${packet.dev_addr} FCnt=${packet.f_cnt} FPort=${packet.f_port}`;
-        logLine = `[${packet.gateway_id}] ${packet.packet_type.padEnd(12)} | ${info} | ` +
-          `${packet.operator} | SF${packet.spreading_factor} | ` +
-          `RSSI=${packet.rssi}dBm SNR=${packet.snr.toFixed(1)}dB | ` +
-          `${(packet.airtime_us / 1000).toFixed(2)}ms`;
-      } else if (packet.packet_type === 'downlink') {
-        info = `DevAddr=${packet.dev_addr ?? 'N/A'} | DL_ID=${packet.f_cnt ?? 'N/A'}`;
-        logLine = `[${packet.gateway_id}] ${packet.packet_type.padEnd(12)} | ${info} | ` +
-          `${packet.operator} | SF${packet.spreading_factor} | TX | ` +
-          `${(packet.airtime_us / 1000).toFixed(2)}ms`;
-      } else if (packet.packet_type === 'tx_ack') {
-        // packet.operator contains the status name, packet.f_cnt contains downlink_id
-        info = `DL_ID=${packet.f_cnt ?? 'N/A'} | Status=${packet.operator}`;
-        logLine = `[${packet.gateway_id}] ${packet.packet_type.padEnd(12)} | ${info}`;
-      } else {
-        info = `JoinEUI=${packet.join_eui} DevEUI=${packet.dev_eui}`;
-        logLine = `[${packet.gateway_id}] ${packet.packet_type.padEnd(12)} | ${info} | ` +
-          `${packet.operator} | SF${packet.spreading_factor} | ` +
-          `RSSI=${packet.rssi}dBm SNR=${packet.snr.toFixed(1)}dB`;
-      }
-
-      console.log(logLine);
-    } catch (err) {
-      console.error('Error processing packet:', err);
-    }
-  });
-
-  // Handle gateway location updates from application-level MQTT messages
-  onGatewayLocation((gatewayId, location) => {
-    upsertGateway(gatewayId, location.name ?? null, location).catch(err => {
-      console.error('Error updating gateway location:', err);
-    });
-  });
-
-  // Handle ChirpStack Devices uplinks
-  onChirpStackUplink(async (event) => {
-    try {
-      await insertCsPacket(event);
-      await upsertCsDevice(event);
-      broadcastCsUplink(event);
-      console.log(`[CS] ${event.deviceName} (${event.devEui}) FCnt=${event.fCnt} RSSI=${event.rssi}dBm`);
-    } catch (err) {
-      console.error('Error processing ChirpStack uplink:', err);
-    }
-  });
-
-  // Handle ChirpStack TX-ACK (gateway confirmed downlink transmission)
-  onChirpStackTxAck((event) => {
-    broadcastCsTxAck(event);
-    console.log(`[CS txack] ${event.deviceName} (${event.devEui}) FCntDown=${event.fCntDown} GW=${event.gatewayId}`);
-  });
-
-  // Handle ChirpStack ACK (device confirmed downlink receipt)
-  onChirpStackAck((event) => {
-    broadcastCsAck(event);
-    console.log(`[CS ack] ${event.deviceName} (${event.devEui}) FCntDown=${event.fCntDown} ack=${event.acknowledged}`);
-  });
-
-  // Handle ChirpStack downlink command (application/.../command/down)
-  onChirpStackDownlink((event) => {
-    broadcastCsDownlink(event);
-    console.log(`[CS down] ${event.devEui} fPort=${event.fPort} confirmed=${event.confirmed} size=${event.payloadSize}B`);
-  });
-
-  // Build known device ranges from operators with known_devices = true
-  const myDeviceRanges = buildKnownDeviceRanges(config.operators);
-  console.log(`Known device ranges: ${myDeviceRanges.length} prefixes`);
-  if (myDeviceRanges.length > 0) {
-    console.log('Known device prefixes:', myDeviceRanges.map(r => r.prefix).join(', '));
-  }
-
-  // Start API server
-  await startApi(config.api, myDeviceRanges, allOperators);
-
-  console.log('LoRaWAN Analyzer running');
-
-  // Handle shutdown
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+function seen(gatewayId: string, info: GatewayInfo | null): void {
+  updateGateway(gatewayId, info ?? {}).catch(err => console.error(`Error updating gateway ${gatewayId}:`, err));
 }
 
-let sessionTrackerRef: SessionTracker | null = null;
-
-async function shutdown(): Promise<void> {
-  console.log('\nShutting down...');
-
-  try {
-    sessionTrackerRef?.stopCleanup();
-    await disconnectMqtt();
-    await flushPackets();
-    await flushCsPackets();
-    await closePostgres();
-  } catch (err) {
-    console.error('Error during shutdown:', err);
-  }
-
-  process.exit(0);
+function logPacket(p: ParsedPacket): void {
+  const radio = `${p.operator} | SF${p.spreading_factor}`;
+  const signal = `RSSI=${p.rssi}dBm SNR=${p.snr.toFixed(1)}dB`;
+  const airtime = `${(p.airtime_us / 1000).toFixed(2)}ms`;
+  const details = {
+    data: () => `DevAddr=${p.dev_addr} FCnt=${p.f_cnt} FPort=${p.f_port} | ${radio} | ${signal} | ${airtime}`,
+    join_request: () => `JoinEUI=${p.join_eui} DevEUI=${p.dev_eui} | ${radio} | ${signal}`,
+    downlink: () => `DevAddr=${p.dev_addr ?? 'N/A'} | DL_ID=${p.f_cnt ?? 'N/A'} | ${radio} | TX | ${airtime}`,
+    tx_ack: () => `DL_ID=${p.f_cnt ?? 'N/A'} | Status=${p.operator}`,
+  };
+  console.log(`[${p.gateway_id}] ${p.packet_type.padEnd(12)} | ${details[p.packet_type]()}`);
 }
 
-main().catch((err) => {
+function logEvent(e: ChirpStackEvent): void {
+  const device = `${e.deviceName} (${e.devEui})`;
+  switch (e.type) {
+    case 'up': return console.log(`[CS] ${device} FCnt=${e.fCnt} RSSI=${e.rssi}dBm`);
+    case 'txack': return console.log(`[CS txack] ${device} FCntDown=${e.fCntDown} GW=${e.gatewayId}`);
+    case 'ack': return console.log(`[CS ack] ${device} FCntDown=${e.fCntDown} ack=${e.acknowledged}`);
+    case 'down': return console.log(`[CS down] ${e.devEui} fPort=${e.fPort} confirmed=${e.confirmed} size=${e.payloadSize}B`);
+  }
+}
+
+function fatal(err: unknown): void {
   console.error('Fatal error:', err);
   process.exit(1);
-});
+}
+
+main().catch(fatal);

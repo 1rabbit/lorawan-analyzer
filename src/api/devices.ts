@@ -1,256 +1,56 @@
 import type { FastifyInstance } from 'fastify';
 import {
-  getDeviceActivity,
-  getJoinRequests,
-  getDeviceProfile,
-  getDeviceFCntTimeline,
-  getDevicePacketIntervals,
-  getDeviceSignalTrends,
-  getDeviceDistributions,
-  getDevicePacketLoss,
-  getJoinRequestsByJoinEui,
-  getJoinEuiTimeline,
-  getCsDeviceByEui,
-  getCsDeviceProfile,
-  getCsDeviceActivity,
-  getCsDeviceSignalTrends,
-  getCsDeviceDistributions,
-  getCsDeviceFCntTimeline,
-  getCsDevicePacketIntervals,
-  getCsDevicePacketLoss,
-  getCsRecentPackets,
-} from '../db/queries.js';
-import { getDeviceDutyCycle, getCsDeviceDutyCycle } from '../db/duty-cycle.js';
+  getChirpStackDevice, getDeviceActivity, getDeviceDistributions, getDeviceIntervals, getDeviceLoss, getDeviceProfile,
+  getDeviceSignal, getDeviceTimeline, getDevices,
+} from '../db/devices.js';
+import { getDeviceDutyCycle } from '../db/duty-cycle.js';
+import { getJoinEuis, getJoinEuiTimeline, getJoinRequests, getRecentPackets } from '../db/packets.js';
+import { deviceOf, limitOf, queryOf, rssiOf, scopeOf } from './params.js';
 
 export async function deviceRoutes(fastify: FastifyInstance): Promise<void> {
-  // Get device activity
-  fastify.get<{
-    Params: { devaddr: string };
-    Querystring: { hours?: string; gateway_id?: string };
-  }>('/api/devices/:devaddr', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const gatewayId = request.query.gateway_id || null;
-    const activity = await getDeviceActivity(request.params.devaddr.toUpperCase(), hours, gatewayId);
-    return { activity };
+  // The devices of every gateway, or of a group; source=chirpstack: the ChirpStack ones
+  fastify.get('/api/devices', async (request) => {
+    const query = queryOf(request);
+    return { devices: await getDevices(scopeOf(query), { limit: limitOf(query, 500), ...rssiOf(query) }) };
+  });
+  fastify.get('/api/cs-devices', async (request) => {
+    const query = queryOf(request);
+    return { devices: await getDevices(scopeOf({ ...query, source: 'chirpstack' }), { limit: limitOf(query, 10_000), ...rssiOf(query) }) };
   });
 
-  // Get join requests
-  fastify.get<{
-    Querystring: { gateway_id?: string; hours?: string; limit?: string; group_name?: string };
-  }>('/api/joins', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const limit = parseInt(request.query.limit ?? '100', 10);
-    const gatewayId = request.query.gateway_id || null;
-    const groupName = request.query.group_name || null;
-    const joins = await getJoinRequests(gatewayId, hours, limit, groupName);
-    return { joins };
+  fastify.get<{ Params: { id: string } }>('/api/cs-devices/by-eui/:id', async (request, reply) => {
+    const device = await getChirpStackDevice(request.params.id.toUpperCase());
+    return device ? { device } : reply.code(404).send({ error: 'Device not found' });
   });
 
-  // Get device profile summary
-  fastify.get<{
-    Params: { devaddr: string };
-    Querystring: { hours?: string; gateway_id?: string };
-  }>('/api/devices/:devaddr/profile', async (request, reply) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const gatewayId = request.query.gateway_id || null;
-    const profile = await getDeviceProfile(request.params.devaddr.toUpperCase(), hours, gatewayId);
-    if (!profile) {
-      reply.code(404);
-      return { error: 'Device not found' };
-    }
-    return { profile };
+  // One device: by DevAddr in the packets of the gateways, by DevEUI in ChirpStack's events
+  for (const [path, chirpstack] of [['/api/devices/:id', false], ['/api/cs-devices/:id', true]] as const) {
+    fastify.get(`${path}/profile`, async (request, reply) => {
+      const profile = await getDeviceProfile(deviceOf(request, chirpstack));
+      return profile ? { profile } : reply.code(404).send({ error: 'Device not found' });
+    });
+    fastify.get(`${path}/fcnt-timeline`, async (request) => ({ timeline: await getDeviceTimeline(deviceOf(request, chirpstack)) }));
+    fastify.get(`${path}/intervals`, async (request) => getDeviceIntervals(deviceOf(request, chirpstack)));
+    fastify.get(`${path}/signal-trends`, async (request) => ({ trends: await getDeviceSignal(deviceOf(request, chirpstack)) }));
+    fastify.get(`${path}/distributions`, async (request) => ({ distributions: await getDeviceDistributions(deviceOf(request, chirpstack)) }));
+    fastify.get(`${path}/packet-loss`, async (request) => ({ loss: await getDeviceLoss(deviceOf(request, chirpstack)) }));
+    fastify.get(`${path}/duty-cycle`, async (request) => ({ bands: await getDeviceDutyCycle(deviceOf(request, chirpstack)) }));
+    fastify.get(chirpstack ? `${path}/activity` : path, async (request) => ({ activity: await getDeviceActivity(deviceOf(request, chirpstack)) }));
+  }
+
+  fastify.get<{ Params: { id: string } }>('/api/cs-devices/:id/packets', async (request) => {
+    const query = queryOf(request);
+    const scope = scopeOf({ hours: query.hours, source: 'chirpstack' }, 0);
+    return { packets: await getRecentPackets(scope, { limit: limitOf(query, 200), devEui: request.params.id.toUpperCase() }) };
   });
 
-  // Get device FCnt timeline
-  fastify.get<{
-    Params: { devaddr: string };
-    Querystring: { hours?: string };
-  }>('/api/devices/:devaddr/fcnt-timeline', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const timeline = await getDeviceFCntTimeline(request.params.devaddr.toUpperCase(), hours);
-    return { timeline };
+  // Join requests
+  fastify.get('/api/joins', async (request) => {
+    const query = queryOf(request);
+    return { joins: await getJoinRequests(scopeOf(query), limitOf(query, 100)) };
   });
-
-  // Get device packet intervals histogram
-  fastify.get<{
-    Params: { devaddr: string };
-    Querystring: { hours?: string };
-  }>('/api/devices/:devaddr/intervals', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const intervals = await getDevicePacketIntervals(request.params.devaddr.toUpperCase(), hours);
-    return { intervals };
-  });
-
-  // Get device signal trends (RSSI/SNR over time)
-  fastify.get<{
-    Params: { devaddr: string };
-    Querystring: { hours?: string; interval?: string; gateway_id?: string };
-  }>('/api/devices/:devaddr/signal-trends', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const interval = request.query.interval ?? '1h';
-    const gatewayId = request.query.gateway_id || null;
-    const trends = await getDeviceSignalTrends(request.params.devaddr.toUpperCase(), hours, interval, gatewayId);
-    return { trends };
-  });
-
-  // Get device distributions (SF and frequency breakdown)
-  fastify.get<{
-    Params: { devaddr: string };
-    Querystring: { hours?: string; gateway_id?: string };
-  }>('/api/devices/:devaddr/distributions', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const gatewayId = request.query.gateway_id || null;
-    const distributions = await getDeviceDistributions(request.params.devaddr.toUpperCase(), hours, gatewayId);
-    return { distributions };
-  });
-
-  // Get device packet loss stats
-  fastify.get<{
-    Params: { devaddr: string };
-    Querystring: { hours?: string; gateway_id?: string };
-  }>('/api/devices/:devaddr/packet-loss', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const gatewayId = request.query.gateway_id || null;
-    const loss = await getDevicePacketLoss(request.params.devaddr.toUpperCase(), hours, gatewayId);
-    return { loss };
-  });
-
-  // Get device duty cycle per European sub-band, all gateways together
-  fastify.get<{
-    Params: { devaddr: string };
-    Querystring: { hours?: string };
-  }>('/api/devices/:devaddr/duty-cycle', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const bands = await getDeviceDutyCycle(request.params.devaddr.toUpperCase(), hours);
-    return { bands };
-  });
-
-  // Get join requests grouped by JoinEUI
-  fastify.get<{
-    Querystring: { gateway_id?: string; hours?: string };
-  }>('/api/joins/by-eui', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const gatewayId = request.query.gateway_id || null;
-    const groups = await getJoinRequestsByJoinEui(gatewayId, hours);
-    return { groups };
-  });
-
-  // Get timeline for specific JoinEUI
-  fastify.get<{
-    Params: { joinEui: string };
-    Querystring: { hours?: string };
-  }>('/api/joins/eui/:joinEui/timeline', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const timeline = await getJoinEuiTimeline(request.params.joinEui.toUpperCase(), hours);
-    return { timeline };
-  });
-
-  // ===== ChirpStack device endpoints =====
-
-  // Get CS device by EUI
-  fastify.get<{
-    Params: { deveui: string };
-  }>('/api/cs-devices/by-eui/:deveui', async (request, reply) => {
-    const device = await getCsDeviceByEui(request.params.deveui.toUpperCase());
-    if (!device) {
-      reply.code(404);
-      return { error: 'Device not found' };
-    }
-    return { device };
-  });
-
-  // Get CS device profile
-  fastify.get<{
-    Params: { deveui: string };
-    Querystring: { hours?: string };
-  }>('/api/cs-devices/:deveui/profile', async (request, reply) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const profile = await getCsDeviceProfile(request.params.deveui.toUpperCase(), hours);
-    if (!profile) {
-      reply.code(404);
-      return { error: 'Device not found' };
-    }
-    return { profile };
-  });
-
-  // Get CS device activity
-  fastify.get<{
-    Params: { deveui: string };
-    Querystring: { hours?: string };
-  }>('/api/cs-devices/:deveui/activity', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const activity = await getCsDeviceActivity(request.params.deveui.toUpperCase(), hours);
-    return { activity };
-  });
-
-  // Get CS device signal trends
-  fastify.get<{
-    Params: { deveui: string };
-    Querystring: { hours?: string };
-  }>('/api/cs-devices/:deveui/signal-trends', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const trends = await getCsDeviceSignalTrends(request.params.deveui.toUpperCase(), hours);
-    return { trends };
-  });
-
-  // Get CS device distributions
-  fastify.get<{
-    Params: { deveui: string };
-    Querystring: { hours?: string };
-  }>('/api/cs-devices/:deveui/distributions', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const distributions = await getCsDeviceDistributions(request.params.deveui.toUpperCase(), hours);
-    return { distributions };
-  });
-
-  // Get CS device FCnt timeline
-  fastify.get<{
-    Params: { deveui: string };
-    Querystring: { hours?: string };
-  }>('/api/cs-devices/:deveui/fcnt-timeline', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const timeline = await getCsDeviceFCntTimeline(request.params.deveui.toUpperCase(), hours);
-    return { timeline };
-  });
-
-  // Get CS device packet intervals
-  fastify.get<{
-    Params: { deveui: string };
-    Querystring: { hours?: string };
-  }>('/api/cs-devices/:deveui/intervals', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const intervals = await getCsDevicePacketIntervals(request.params.deveui.toUpperCase(), hours);
-    return { intervals };
-  });
-
-  // Get CS device packet loss
-  fastify.get<{
-    Params: { deveui: string };
-    Querystring: { hours?: string };
-  }>('/api/cs-devices/:deveui/packet-loss', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const loss = await getCsDevicePacketLoss(request.params.deveui.toUpperCase(), hours);
-    return { loss };
-  });
-
-  // Get CS device duty cycle per European sub-band
-  fastify.get<{
-    Params: { deveui: string };
-    Querystring: { hours?: string };
-  }>('/api/cs-devices/:deveui/duty-cycle', async (request) => {
-    const hours = parseInt(request.query.hours ?? '24', 10);
-    const bands = await getCsDeviceDutyCycle(request.params.deveui.toUpperCase(), hours);
-    return { bands };
-  });
-
-  // Get recent CS device packets
-  fastify.get<{
-    Params: { deveui: string };
-    Querystring: { hours?: string; limit?: string };
-  }>('/api/cs-devices/:deveui/packets', async (request) => {
-    const limit = parseInt(request.query.limit ?? '200', 10);
-    // Asked for this device: it used to take the last packets of all devices, then filter
-    const packets = await getCsRecentPackets(limit, null, request.params.deveui);
-    return { packets };
-  });
+  fastify.get('/api/joins/by-eui', async (request) => ({ groups: await getJoinEuis(scopeOf(queryOf(request))) }));
+  fastify.get<{ Params: { joinEui: string } }>('/api/joins/eui/:joinEui/timeline', async (request) => ({
+    timeline: await getJoinEuiTimeline(scopeOf(queryOf(request)), request.params.joinEui.toUpperCase()),
+  }));
 }

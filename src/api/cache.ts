@@ -133,7 +133,7 @@ export function registerApiCache(fastify: FastifyInstance): void {
       }
       return payload;
     }
-    if (!request.url.startsWith('/api/') || typeof payload !== 'string') {
+    if (typeof payload !== 'string') {
       done(request);
       return payload;
     }

@@ -1,8 +1,8 @@
 import { readFileSync, existsSync } from 'fs';
 import toml from 'toml';
-import type { Config, MqttServerConfig } from './types.js';
+import type { Config } from './types.js';
 
-const DEFAULT_CONFIG: Config = {
+const DEFAULTS: Config = {
   mqtt: {
     server: 'tcp://172.17.0.1:1883',
     username: '',
@@ -10,6 +10,7 @@ const DEFAULT_CONFIG: Config = {
     topic: '#',
     format: 'protobuf',
   },
+  mqtt_servers: [],
   postgres: {
     url: 'postgres://lorawan:lorawan@postgres:5432/lorawan',
   },
@@ -18,30 +19,21 @@ const DEFAULT_CONFIG: Config = {
   },
   operators: [],
   hide_rules: [],
-  mqtt_servers: [],
 };
 
 export function loadConfig(configPath: string): Config {
   if (!existsSync(configPath)) {
     console.warn(`Config file not found at ${configPath}, using defaults`);
-    return DEFAULT_CONFIG;
+    return DEFAULTS;
   }
 
-  const content = readFileSync(configPath, 'utf-8');
-  const parsed = toml.parse(content) as Partial<Config> & { mqtt_servers?: Array<Partial<MqttServerConfig>> };
-
+  const parsed = toml.parse(readFileSync(configPath, 'utf-8')) as Partial<Config>;
   return {
-    mqtt: { ...DEFAULT_CONFIG.mqtt, ...parsed.mqtt },
-    postgres: { ...DEFAULT_CONFIG.postgres, ...parsed.postgres },
-    api: { ...DEFAULT_CONFIG.api, ...parsed.api },
-    operators: parsed.operators ?? [],
-    hide_rules: parsed.hide_rules ?? [],
-    mqtt_servers: (parsed.mqtt_servers ?? []).map(s => ({
-      server:   s.server   ?? DEFAULT_CONFIG.mqtt.server,
-      username: s.username ?? '',
-      password: s.password ?? '',
-      topic:    s.topic    ?? DEFAULT_CONFIG.mqtt.topic,
-      format:   s.format   ?? DEFAULT_CONFIG.mqtt.format,
-    })),
+    ...DEFAULTS,
+    ...parsed,
+    mqtt: { ...DEFAULTS.mqtt, ...parsed.mqtt },
+    mqtt_servers: (parsed.mqtt_servers ?? []).map(server => ({ ...DEFAULTS.mqtt, ...server })),
+    postgres: { ...DEFAULTS.postgres, ...parsed.postgres },
+    api: { ...DEFAULTS.api, ...parsed.api },
   };
 }

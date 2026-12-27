@@ -6,17 +6,6 @@ export async function runMigrations(): Promise<void> {
   console.log('Running database migrations...');
 
   await sql`
-    CREATE OR REPLACE FUNCTION dev_addr_uint32(addr TEXT) RETURNS BIGINT AS $$
-      SELECT (
-        get_byte(decode(addr, 'hex'), 3)::bigint |
-        get_byte(decode(addr, 'hex'), 2)::bigint << 8 |
-        get_byte(decode(addr, 'hex'), 1)::bigint << 16 |
-        get_byte(decode(addr, 'hex'), 0)::bigint << 24
-      )
-    $$ LANGUAGE SQL IMMUTABLE
-  `;
-
-  await sql`
     CREATE TABLE IF NOT EXISTS packets (
       timestamp        TIMESTAMPTZ NOT NULL,
       gateway_id       TEXT NOT NULL,
@@ -73,30 +62,9 @@ export async function runMigrations(): Promise<void> {
     )
   `;
 
-  await sql`
-    CREATE MATERIALIZED VIEW IF NOT EXISTS packets_hourly
-    WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
-    SELECT
-      time_bucket('1 hour', timestamp) AS hour,
-      gateway_id,
-      operator,
-      packet_type,
-      COUNT(*) AS packet_count,
-      SUM(airtime_us) AS airtime_us_sum,
-      COUNT(DISTINCT dev_addr) AS unique_devices
-    FROM packets
-    GROUP BY hour, gateway_id, operator, packet_type
-  `;
-
-  await sql`
-    SELECT add_continuous_aggregate_policy('packets_hourly',
-      start_offset      => INTERVAL '3 days',
-      end_offset        => NULL,
-      schedule_interval => INTERVAL '2 minutes',
-      if_not_exists     => TRUE)
-  `;
-  await sql`SELECT add_retention_policy('packets_hourly', INTERVAL '8 days', if_not_exists => TRUE)`;
-
+  // The aggregates below give the figures over a day or more. They answer in real time: the
+  // hours that are over were computed by the policies at the end, the current one is read from
+  // the packets.
   await sql`
     CREATE MATERIALIZED VIEW IF NOT EXISTS packets_channel_sf_hourly
     WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
@@ -110,15 +78,6 @@ export async function runMigrations(): Promise<void> {
     FROM packets
     GROUP BY hour, gateway_id, frequency, spreading_factor
   `;
-
-  await sql`
-    SELECT add_continuous_aggregate_policy('packets_channel_sf_hourly',
-      start_offset      => INTERVAL '3 days',
-      end_offset        => NULL,
-      schedule_interval => INTERVAL '2 minutes',
-      if_not_exists     => TRUE)
-  `;
-  await sql`SELECT add_retention_policy('packets_channel_sf_hourly', INTERVAL '8 days', if_not_exists => TRUE)`;
 
   await sql`CREATE INDEX IF NOT EXISTS packets_gateway_ts_idx ON packets (gateway_id, timestamp DESC)`;
   await sql`CREATE INDEX IF NOT EXISTS packets_dev_addr_ts_idx ON packets (dev_addr, timestamp DESC) WHERE dev_addr IS NOT NULL`;
@@ -180,8 +139,8 @@ export async function runMigrations(): Promise<void> {
     GROUP BY 1, 2, 3
   `;
 
-  // Same transmission already heard by another gateway (isCopy() in queries.ts). The rows
-  // from before the column are marked once, when it is created.
+  // Same transmission already heard by another gateway (session/copies.ts). The rows from
+  // before the column are marked once, when it is created.
   const [{ exists }] = await sql<Array<{ exists: boolean }>>`
     SELECT EXISTS (SELECT 1 FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = 'packets' AND column_name = 'is_copy') AS exists
@@ -220,23 +179,6 @@ export async function runMigrations(): Promise<void> {
     WHERE packet_type IN ('data', 'join_request') AND is_copy IS NOT TRUE
     GROUP BY 1, 2, 3, 4
   `;
-
-  // No full refresh at startup for these (40 s): created with their data, then kept
-  // by the policy
-  for (const view of ['packets_device_hourly', 'packets_frames_hourly', 'packets_airtime_hourly']) {
-    await sql`
-      SELECT add_continuous_aggregate_policy(${view}::regclass,
-        start_offset      => INTERVAL '3 days',
-        end_offset        => NULL,
-        schedule_interval => INTERVAL '2 minutes',
-        if_not_exists     => TRUE)
-    `;
-    await sql`SELECT add_retention_policy(${view}::regclass, INTERVAL '8 days', if_not_exists => TRUE)`;
-  }
-
-  // Refresh continuous aggregates on startup so dashboards have data immediately
-  await sql`CALL refresh_continuous_aggregate('packets_hourly', NULL, NULL)`;
-  await sql`CALL refresh_continuous_aggregate('packets_channel_sf_hourly', NULL, NULL)`;
 
   // ChirpStack Devices packets table
   await sql`
@@ -280,7 +222,7 @@ export async function runMigrations(): Promise<void> {
   await sql`SELECT set_chunk_time_interval('cs_packets', INTERVAL '1 day')`;
 
   // ChirpStack gives the DevAddr in lowercase, the gateway packets carry it in uppercase:
-  // stored in uppercase from now on (cs_packets keeps its old rows, compared with upper())
+  // stored in uppercase since December 2026
   await sql`UPDATE cs_devices SET dev_addr = upper(dev_addr) WHERE dev_addr IS NOT NULL AND dev_addr <> upper(dev_addr)`;
 
   // Per hour, device and DevAddr (a rejoin gives a new one, and a new frame counter)
@@ -302,14 +244,25 @@ export async function runMigrations(): Promise<void> {
     FROM cs_packets
     GROUP BY 1, 2, 3, 4
   `;
-  await sql`
-    SELECT add_continuous_aggregate_policy('cs_packets_device_hourly',
-      start_offset      => INTERVAL '3 days',
-      end_offset        => NULL,
-      schedule_interval => INTERVAL '2 minutes',
-      if_not_exists     => TRUE)
-  `;
-  await sql`SELECT add_retention_policy('cs_packets_device_hourly', INTERVAL '8 days', if_not_exists => TRUE)`;
+
+  // Created with their data, then kept up to date here: no full refresh at startup. Never the
+  // current hour (end_offset): once computed, the packets that follow in it would not be seen
+  // before the next run. Set again at each start, for the databases that have an older policy.
+  for (const view of ['packets_channel_sf_hourly', 'packets_device_hourly', 'packets_frames_hourly',
+    'packets_airtime_hourly', 'cs_packets_device_hourly']) {
+    await sql`SELECT remove_continuous_aggregate_policy(${view}::regclass, if_exists => TRUE)`;
+    await sql`
+      SELECT add_continuous_aggregate_policy(${view}::regclass,
+        start_offset      => INTERVAL '3 days',
+        end_offset        => INTERVAL '1 minute',
+        schedule_interval => INTERVAL '10 minutes')
+    `;
+    await sql`SELECT add_retention_policy(${view}::regclass, INTERVAL '8 days', if_not_exists => TRUE)`;
+  }
+
+  // Left by older versions: the first is contained in packets_device_hourly
+  await sql`DROP MATERIALIZED VIEW IF EXISTS packets_hourly`;
+  await sql`DROP FUNCTION IF EXISTS dev_addr_uint32(TEXT)`;
 
   console.log('Migrations complete');
 }
