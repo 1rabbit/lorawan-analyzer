@@ -1,16 +1,5 @@
 /* Monitoring page — card grid */
 
-@keyframes flashUplink {
-  0%   { opacity: 0; }
-  5%   { opacity: 1; }
-  100% { opacity: 0; }
-}
-
-@keyframes flashUplinkRestart {
-  0%   { opacity: 1; }
-  100% { opacity: 0; }
-}
-
 .monitoring-grid {
   display: flex;
   flex-wrap: wrap;
@@ -31,14 +20,14 @@
   text-decoration: none;
   color: rgba(255,255,255,1);
   font-family: monospace;
-  /* background set inline by applyCardColor */
+  /* its background depends on the age (monitoring.js) */
 }
 
 .mon-card:hover {
   filter: brightness(1.2);
 }
 
-/* Flash overlay — same approach as iot-dashboard */
+/* Lit at each packet (monitoring.js) */
 .mon-flash {
   position: absolute;
   inset: 0;
@@ -49,12 +38,9 @@
   background: rgba(255,255,255,0.25);
 }
 
-.mon-flash.active {
-  animation: flashUplink 3000ms linear;
-}
-
-.mon-flash.restart {
-  animation: flashUplinkRestart 3000ms linear;
+/* Written again at each change: its lines are those of the card */
+.mon-body {
+  display: contents;
 }
 
 /* ---- Card text elements ---- */
@@ -129,8 +115,4 @@
   color: rgba(255,255,255,0.65);
   margin-top: 0.15em;
   font-weight: normal;
-}
-
-.mon-rssi {
-  font-weight: bold;
 }

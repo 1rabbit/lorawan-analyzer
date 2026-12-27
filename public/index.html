@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LoRaWAN Analyzer</title>
   <script src="vendor/chart.js"></script>
-  <script src="vendor/chartjs-adapter-date-fns.js"></script>
   <link rel="stylesheet" href="vendor/ol.css">
   <script src="vendor/ol.js"></script>
   <link rel="stylesheet" href="style.css">
@@ -229,21 +228,8 @@
     </div>
   </div>
 
-  <!-- Device Detail Modal -->
-  <div id="device-modal" class="modal hidden">
-    <div class="modal-backdrop" onclick="closeDeviceModal()"></div>
-    <div class="modal-content">
-      <div class="modal-header">
-        <h2 id="modal-device-addr" class="text-lg font-bold font-mono"></h2>
-        <button onclick="closeDeviceModal()" class="modal-close">&times;</button>
-      </div>
-      <div id="modal-device-body" class="modal-body">
-        <div class="text-gray-500 text-center py-8">Loading...</div>
-      </div>
-    </div>
-  </div>
-
   <script src="utils.js"></script>
+  <script src="charts.js"></script>
   <script src="gateway-map.js"></script>
   <script src="dashboard.js"></script>
 </body>

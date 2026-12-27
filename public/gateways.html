@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Monitoring - LoRaWAN Analyzer</title>
+  <title>Gateways - LoRaWAN Analyzer</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="monitoring.css">
   <!-- Tailwind built once from the classes used in public/ (npm run build:css), after style.css like the CDN script it replaces -->
@@ -19,11 +19,11 @@
           <!-- Navigation -->
           <nav class="flex gap-1">
             <a href="./" class="nav-link px-3 py-1 rounded text-sm">Dashboard</a>
-            <a href="gateways.html" id="nav-gateways" class="nav-link px-3 py-1 rounded text-sm">Gateways</a>
-            <a href="devices.html" id="nav-devices" class="nav-link px-3 py-1 rounded text-sm">Devices</a>
+            <a href="gateways.html" class="nav-link active px-3 py-1 rounded text-sm">Gateways</a>
+            <a href="devices.html" class="nav-link px-3 py-1 rounded text-sm">Devices</a>
             <a href="live.html" class="nav-link px-3 py-1 rounded text-sm">Packets</a>
           </nav>
-<div class="search-wrap">
+          <div class="search-wrap">
             <input type="text" id="search-input" placeholder="Search..." class="px-2 py-1 text-xs w-28">
             <button id="search-clear" class="search-clear hidden" title="Clear search">&times;</button>
           </div>
@@ -39,7 +39,7 @@
             <button class="time-btn active px-2 py-1 rounded text-xs" data-hours="24">24h</button>
             <button class="time-btn px-2 py-1 rounded text-xs" data-hours="168">7d</button>
           </div>
-          <!-- Device Filter (only relevant for devices view) -->
+          <!-- Device Filter -->
           <select id="device-filter-mode" class="px-2 py-1 text-xs w-36">
             <option value="all">All DevAddr</option>
             <option value="owned">Known DevAddr</option>
