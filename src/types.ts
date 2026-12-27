@@ -4,7 +4,6 @@ export interface Config {
   postgres: PostgresConfig;
   api: ApiConfig;
   operators: OperatorMapping[];
-  hide_rules: HideRule[];
 }
 
 export interface MqttConfig {
@@ -29,12 +28,6 @@ export interface OperatorMapping {
   priority?: number;
   known_devices?: boolean;
   color?: string;
-}
-
-export interface HideRule {
-  type: 'dev_addr' | 'join_eui';
-  prefix: string;
-  description?: string;
 }
 
 export interface MyDeviceRange {

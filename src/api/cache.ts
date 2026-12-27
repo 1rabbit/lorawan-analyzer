@@ -27,9 +27,9 @@ const inflight = new Map<string, Promise<void>>();
 const release = new WeakMap<FastifyRequest, () => void>();
 const served = new WeakSet<FastifyRequest>();
 
-// Not cached: the WebSocket, what the user edits (operators, hide rules), the config,
+// Not cached: the WebSocket, what the user edits (the operators), the config,
 // the session (one answer per user)
-const UNCACHED = ['/api/session', '/api/live', '/api/operators', '/api/hide-rules', '/api/config'];
+const UNCACHED = ['/api/session', '/api/live', '/api/operators', '/api/config'];
 
 function isCacheable(request: FastifyRequest): boolean {
   const url = request.url;

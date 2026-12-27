@@ -148,6 +148,8 @@ color = "#a855f7"
 
 The `name` must exactly match the application name as it appears in ChirpStack.
 
+Operators can also be managed at runtime via the [API](#operators--config).
+
 ### Multiple MQTT Servers
 
 Connect to more than one broker simultaneously. Packets from all brokers are merged into the same database:
@@ -204,19 +206,6 @@ The dashboard lists the devices whose airtime went over the limit of a European 
 - A device ChirpStack knows is followed by its DevEUI, even when it changes address or shares it. Any other device is known by its DevAddr only: two of them on the same address add up.
 - Packets are dated on arrival: a gateway that stores packets and sends them all at once makes its devices look busier than they were.
 - These are the general European limits. Other countries and other rules (listen before talk) are not known here.
-
-### Hide Rules
-
-Suppress specific traffic from the UI:
-
-```toml
-[[hide_rules]]
-type = "dev_addr"               # or "join_eui"
-prefix = "26000000/20"
-description = "Hide my sensors"
-```
-
-Operators and hide rules can also be managed at runtime via the API.
 
 See [`config.toml.example`](config.toml.example) for all available settings.
 
@@ -295,9 +284,6 @@ Most endpoints accept these query parameters:
 | `GET /api/operators` | List custom operators |
 | `POST /api/operators` | Add operator (`{prefix, name, priority?}`) |
 | `DELETE /api/operators/:id` | Remove operator |
-| `GET /api/hide-rules` | List hide rules |
-| `POST /api/hide-rules` | Add rule (`{type, prefix, description?}`) |
-| `DELETE /api/hide-rules/:id` | Remove rule |
 | `GET /api/config/my-devices` | Configured "my devices" prefixes |
 | `GET /api/config/operator-colors` | Operator color map |
 | `GET /api/config/cs-mode-available` | Whether ChirpStack devices were seen |

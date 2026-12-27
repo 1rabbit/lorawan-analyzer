@@ -53,15 +53,6 @@ export async function runMigrations(): Promise<void> {
     )
   `;
 
-  await sql`
-    CREATE TABLE IF NOT EXISTS hide_rules (
-      id          SERIAL PRIMARY KEY,
-      rule_type   TEXT NOT NULL,
-      prefix      TEXT NOT NULL,
-      description TEXT
-    )
-  `;
-
   // The aggregates below give the figures over a day or more. They answer in real time: the
   // hours that are over were computed by the policies at the end, the current one is read from
   // the packets.
@@ -260,9 +251,11 @@ export async function runMigrations(): Promise<void> {
     await sql`SELECT add_retention_policy(${view}::regclass, INTERVAL '8 days', if_not_exists => TRUE)`;
   }
 
-  // Left by older versions: the first is contained in packets_device_hourly
+  // Left by older versions: the first is contained in packets_device_hourly, the rules were
+  // never applied
   await sql`DROP MATERIALIZED VIEW IF EXISTS packets_hourly`;
   await sql`DROP FUNCTION IF EXISTS dev_addr_uint32(TEXT)`;
+  await sql`DROP TABLE IF EXISTS hide_rules`;
 
   console.log('Migrations complete');
 }

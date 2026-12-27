@@ -1,5 +1,4 @@
 import { getDb } from './index.js';
-import type { HideRule } from '../types.js';
 
 // What the API lets change
 
@@ -23,21 +22,4 @@ export async function addCustomOperator(operator: Omit<CustomOperator, 'id'>): P
 
 export async function deleteCustomOperator(id: number): Promise<void> {
   await getDb()`DELETE FROM custom_operators WHERE id = ${id}`;
-}
-
-export async function getHideRules(): Promise<Array<{ id: number; rule_type: string; prefix: string; description: string | null }>> {
-  return await getDb()<Array<{ id: number; rule_type: string; prefix: string; description: string | null }>>`
-    SELECT id, rule_type, prefix, description FROM hide_rules ORDER BY id`;
-}
-
-export async function addHideRule({ type, prefix, description }: HideRule): Promise<number> {
-  const [row] = await getDb()<Array<{ id: number }>>`
-    INSERT INTO hide_rules (rule_type, prefix, description)
-    VALUES (${type}, ${prefix}, ${description ?? null})
-    RETURNING id`;
-  return row.id;
-}
-
-export async function deleteHideRule(id: number): Promise<void> {
-  await getDb()`DELETE FROM hide_rules WHERE id = ${id}`;
 }

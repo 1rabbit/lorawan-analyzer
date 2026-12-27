@@ -18,7 +18,6 @@ const DEFAULTS: Config = {
     bind: '0.0.0.0:3000',
   },
   operators: [],
-  hide_rules: [],
 };
 
 export function loadConfig(configPath: string): Config {

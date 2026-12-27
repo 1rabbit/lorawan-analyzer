@@ -49,14 +49,3 @@ format = "protobuf"
 # [[mqtt_servers]]
 # server = "tcp://chirpstack3.example.com:1883"
 # format = "json"
-
-# Hide rules - hide traffic matching these prefixes from the dashboard (optional)
-# [[hide_rules]]
-# type = "dev_addr"
-# prefix = "26000000/20"
-# description = "Hide my own devices"
-#
-# [[hide_rules]]
-# type = "join_eui"
-# prefix = "70B3D57ED0000000/64"
-# description = "Hide specific JoinEUI"

@@ -1,8 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { MyDeviceRange } from '../types.js';
-import {
-  addCustomOperator, addHideRule, deleteCustomOperator, deleteHideRule, getCustomOperators, getHideRules,
-} from '../db/settings.js';
+import { addCustomOperator, deleteCustomOperator, getCustomOperators } from '../db/settings.js';
 import { hasChirpStackDevices } from '../db/devices.js';
 import { getOperatorColors, parsePrefix } from '../operators/prefixes.js';
 import { integer, text } from './params.js';
@@ -36,21 +34,6 @@ export async function settingsRoutes(fastify: FastifyInstance, { knownDevices, r
   fastify.delete<ById>('/api/operators/:id', async (request) => {
     await deleteCustomOperator(integer(request.params.id, 0, 0, 2 ** 31 - 1));
     await reloadOperators();
-    return { success: true };
-  });
-
-  fastify.get('/api/hide-rules', async () => ({ rules: await getHideRules() }));
-
-  fastify.post<Body>('/api/hide-rules', async (request, reply) => {
-    const { type } = request.body ?? {};
-    const prefix = text(request.body?.prefix);
-    if (!type || !prefix) return reply.code(400).send({ error: 'type and prefix are required' });
-    if (type !== 'dev_addr' && type !== 'join_eui') return reply.code(400).send({ error: 'type must be dev_addr or join_eui' });
-    return { id: await addHideRule({ type, prefix, description: text(request.body?.description) ?? undefined }) };
-  });
-
-  fastify.delete<ById>('/api/hide-rules/:id', async (request) => {
-    await deleteHideRule(integer(request.params.id, 0, 0, 2 ** 31 - 1));
     return { success: true };
   });
 }
