@@ -391,8 +391,8 @@
   },
   {
     "prefix": "78000028/29",
-    "name": "Heium OUI 360",
-    "color": "hsl(24, 78%, 64%)"
+    "name": "Helium OUI 360",
+    "color": "#a855f7"
   },
   {
     "prefix": "78000030/29",
@@ -401,8 +401,8 @@
   },
   {
     "prefix": "78000038/29",
-    "name": "Heium OUI 426",
-    "color": "hsl(324, 75%, 67%)"
+    "name": "Helium OUI 426",
+    "color": "#a855f7"
   },
   {
     "prefix": "FE005800/25",
@@ -416,18 +416,18 @@
   },
   {
     "prefix": "78000048/29",
-    "name": "Heium OUI 525",
-    "color": "hsl(173, 71%, 72%)"
+    "name": "Helium OUI 525",
+    "color": "#a855f7"
   },
   {
     "prefix": "78000050/29",
-    "name": "Heium OUI 558",
-    "color": "hsl(159, 89%, 72%)"
+    "name": "Helium OUI 558",
+    "color": "#a855f7"
   },
   {
     "prefix": "78000058/29",
-    "name": "Heium OUI 591",
-    "color": "hsl(67, 88%, 72%)"
+    "name": "Helium OUI 591",
+    "color": "#a855f7"
   },
   {
     "prefix": "FE008800/25",
@@ -436,8 +436,8 @@
   },
   {
     "prefix": "78000060/29",
-    "name": "Heium OUI 657",
-    "color": "hsl(7, 85%, 60%)"
+    "name": "Helium OUI 657",
+    "color": "#a855f7"
   },
   {
     "prefix": "FE001000/25",
@@ -456,8 +456,8 @@
   },
   {
     "prefix": "78000068/29",
-    "name": "Heium OUI 756",
-    "color": "hsl(216, 81%, 64%)"
+    "name": "Helium OUI 756",
+    "color": "#a855f7"
   },
   {
     "prefix": "FE008880/25",
@@ -466,8 +466,8 @@
   },
   {
     "prefix": "78000070/29",
-    "name": "Heium OUI 822",
-    "color": "hsl(79, 80%, 68%)"
+    "name": "Helium OUI 822",
+    "color": "#a855f7"
   },
   {
     "prefix": "78000078/29",
@@ -476,8 +476,8 @@
   },
   {
     "prefix": "78000080/29",
-    "name": "Heium OUI 824",
-    "color": "hsl(354, 82%, 68%)"
+    "name": "Helium OUI 824",
+    "color": "#a855f7"
   },
   {
     "prefix": "FC01A400/22",
@@ -491,8 +491,8 @@
   },
   {
     "prefix": "78000090/29",
-    "name": "Heium OUI 954",
-    "color": "hsl(273, 73%, 73%)"
+    "name": "Helium OUI 954",
+    "color": "#a855f7"
   },
   {
     "prefix": "FE004800/25",
