@@ -72,6 +72,12 @@ Dashboard: [http://localhost:15337](http://localhost:15337)
 docker compose logs -f analyzer
 ```
 
+To update, the pages and the server together:
+
+```bash
+git pull && docker compose up -d --build
+```
+
 > **Upgrading from the ClickHouse version?** The old data is incompatible. Delete `data/` before starting: `rm -rf data/ && docker compose up -d`
 
 ## Configuration
