@@ -406,7 +406,8 @@ function formatAge(time, detailed = false) {
 const formatDay = (time, timeZone) => new Date(time).toLocaleDateString([], { month: 'short', day: 'numeric', timeZone });
 const formatTime = time => new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-const formatSfRange = ({ min_sf, max_sf }) => (min_sf === max_sf ? `SF${min_sf}` : `SF${min_sf}-${max_sf}`);
+// None for a device that only sends in FSK
+const formatSfRange = ({ min_sf, max_sf }) => (!min_sf ? '—' : min_sf === max_sf ? `SF${min_sf}` : `SF${min_sf}-${max_sf}`);
 
 // The colour of a figure, green from the first level, yellow from the second one
 const levelClass = (value, good, medium) => (value >= good ? 'good' : value >= medium ? 'medium' : 'bad');
