@@ -13,16 +13,16 @@
     "dev": "tsx watch src/index.ts"
   },
   "dependencies": {
-    "@fastify/static": "^7.0.0",
-    "@fastify/websocket": "^10.0.0",
-    "fastify": "^4.26.0",
+    "@fastify/static": "^10.1.12",
+    "@fastify/websocket": "^11.3.8",
+    "fastify": "^5.12.8",
     "mqtt": "^5.3.0",
     "postgres": "^3.4.5",
-    "toml": "^3.0.0"
+    "toml": "^5.0.1"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
-    "esbuild": "^0.20.0",
+    "esbuild": "^0.28.2",
     "tsx": "^4.7.0",
     "typescript": "^5.3.0"
   }
