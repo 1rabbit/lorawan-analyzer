@@ -32,7 +32,7 @@ function createGatewayMap(onSelect) {
     layers: [new ol.layer.Tile({ source: new ol.source.OSM() }), new ol.layer.Vector({ source, style })],
     overlays: [overlay],
     view: new ol.View({ ...WORLD, enableRotation: false }),
-    controls: ol.control.defaults.defaults({ attribution: false }).extend([new ol.control.Control({ element: fullscreen })]),
+    controls: ol.control.defaults.defaults().extend([new ol.control.Control({ element: fullscreen })]),
   });
 
   // ---- Fullscreen ----

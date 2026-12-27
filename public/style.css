@@ -482,29 +482,6 @@ body {
   color: rgba(255, 255, 255, 0.3);
 }
 
-/* Summary Panel */
-.summary-section {
-  padding: 8px;
-  background: rgba(255, 255, 255, 0.03);
-  border-radius: 4px;
-}
-
-.summary-title {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: rgba(255, 255, 255, 0.4);
-  margin-bottom: 6px;
-}
-
-.summary-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 12px;
-  padding: 2px 0;
-}
-
 /* Search wrap with clear button */
 .search-wrap {
   position: relative;
@@ -766,17 +743,21 @@ body {
   color: white;
 }
 
-.ol-attribution {
-  background: rgba(0, 0, 0, 0.7) !important;
+/* The credit that OpenStreetMap's licence asks for: at the left, the fullscreen button is at the right */
+.ol-attribution.ol-uncollapsible {
+  left: 0;
+  right: auto;
+  border-radius: 0 4px 0 0;
+  background: rgba(0, 0, 0, 0.7);
+}
+
+.ol-attribution ul {
+  color: rgba(255, 255, 255, 0.7);
+  text-shadow: none;
 }
 
 .ol-attribution a {
-  color: rgba(255, 255, 255, 0.5);
-}
-
-.ol-attribution button {
-  background: rgba(0, 0, 0, 0.8) !important;
-  color: rgba(255, 255, 255, 0.7) !important;
+  color: rgba(255, 255, 255, 0.9);
 }
 
 /* Map Expand Control */

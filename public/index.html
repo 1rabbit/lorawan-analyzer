@@ -26,7 +26,7 @@
             <a href="live.html" class="nav-link px-3 py-1 rounded text-sm">Packets</a>
           </nav>
           <div class="search-wrap">
-            <input type="text" id="search-input" placeholder="Search..." class="px-2 py-1 text-xs w-28">
+            <input type="text" id="search-input" placeholder="Find gateway..." title="Filters the gateways below; the Packets page opens with the same search" class="px-2 py-1 text-xs w-28">
             <button id="search-clear" class="search-clear hidden" title="Clear search">&times;</button>
           </div>
           <select id="group-filter" class="px-2 py-1 text-xs w-24">
@@ -220,9 +220,6 @@
             </div>
             <div id="device-list" class="space-y-1 max-h-[500px] overflow-y-auto"></div>
           </div>
-
-          <!-- Hidden summary for now -->
-          <div id="breakdown-summary" class="hidden"></div>
         </div>
       </div>
     </div>

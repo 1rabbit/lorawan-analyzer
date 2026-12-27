@@ -168,7 +168,7 @@ function createPacketFeed(container, { ofDevice = false, countEl = null } = {}) 
       `class="fport">${text(p.f_port)}`,
       `class="dr">${isAck || !p.data_rate || p.data_rate === 'Unknown' ? '-' : p.data_rate}`,
       `class="freq">${!isAck && p.frequency ? p.frequency.toFixed(1) : '-'}`,
-      received ? `class="rssi ${levelClass(p.rssi, -70, -100)}">${p.rssi} dBm` : 'class="rssi">-',
+      received ? `class="rssi ${rssiClass(p.rssi)}">${p.rssi} dBm` : 'class="rssi">-',
       received ? `class="snr ${levelClass(p.snr, 7, 0)}">${p.snr.toFixed(1)} dB` : 'class="snr">-',
       `class="size">${isAck || isJoin ? '-' : `${p.payload_size}B`}`,
       `class="airtime">${!isAck && p.airtime_ms ? packetAirtime(p.airtime_ms) : '-'}`,

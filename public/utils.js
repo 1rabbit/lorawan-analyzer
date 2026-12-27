@@ -210,6 +210,15 @@ function initSearch(id, name, onChange, delay = 0) {
   });
 }
 
+// 'a b|c': a and b, or c. Gives the test of the texts of an item; an empty search finds everything.
+function finder(search) {
+  const choices = search.toLowerCase().split('|').map(part => part.split(/\s+/).filter(Boolean)).filter(words => words.length > 0);
+  return texts => {
+    const text = texts.join(' ').toLowerCase();
+    return choices.length === 0 || choices.some(words => words.every(word => text.includes(word)));
+  };
+}
+
 // The two ends of the RSSI range; at the ends of the scale there is no limit
 const RSSI_RANGE = { rssi_min: -140, rssi_max: -30 };
 
@@ -251,6 +260,7 @@ const NO_GROUP = '__none__';
 let gateways = [];
 
 const inGroup = gateway => !view.group || (gateway.group_name || NO_GROUP) === view.group;
+const gatewayTexts = g => [g.alias, g.name, g.gateway_id, g.group_name];     // what a search looks at
 const selectedGateway = () => gateways.find(g => g.gateway_id === view.gw);
 
 // In ChirpStack mode: those that heard its devices, with the packets of these devices. The
@@ -320,8 +330,10 @@ function selectGateway(gatewayId, onChange) {
   onChange();
 }
 
-function showGatewayTabs() {
-  document.getElementById('gateway-tabs').innerHTML = gateways.filter(g => inGroup(g) || g.gateway_id === view.gw).map(g => {
+// search: only those it finds. The selected one always stays.
+function showGatewayTabs(search = '') {
+  const found = finder(search);
+  document.getElementById('gateway-tabs').innerHTML = gateways.filter(g => (inGroup(g) && found(gatewayTexts(g))) || g.gateway_id === view.gw).map(g => {
     const id = escapeHtml(g.gateway_id);
     const name = escapeHtml(g.name);
     return `<button class="gateway-tab px-3 py-1 rounded text-xs" data-gateway="${id}" title="${name ? `${name} (${id})` : id}">${name || id}<span class="text-gray-500 ml-1">${formatNumber(g.packet_count)}</span></button>`;
@@ -411,7 +423,7 @@ const formatSfRange = ({ min_sf, max_sf }) => (!min_sf ? '—' : min_sf === max_
 
 // The colour of a figure, green from the first level, yellow from the second one
 const levelClass = (value, good, medium) => (value >= good ? 'good' : value >= medium ? 'medium' : 'bad');
-const rssiClass = average => levelClass(average, -100, -115);
+const rssiClass = dbm => levelClass(dbm, -100, -115);
 const snrClass = average => levelClass(average, 5, 0);
 const lossClass = percent => (percent < 1 ? 'good' : percent < 5 ? 'medium' : 'bad');
 

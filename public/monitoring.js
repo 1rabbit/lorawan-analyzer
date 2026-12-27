@@ -5,8 +5,8 @@ readView({ q: '', sort: 'packets' });
 
 const isDevices = document.body.dataset.view === 'devices';
 
-// There are no tabs here: the gateway chosen on another page does not count. The device filter
-// has no effect on the gateways.
+// There are no tabs here: the gateway chosen on another page does not count. Nor does the
+// device filter on the gateways, which have no box for it.
 const scope = () => (isDevices ? scopeParams('') : view.group ? { group_name: view.group } : {});
 
 const HOUR = 3600;
@@ -31,14 +31,14 @@ const kind = isDevices ? {
     <div class="mon-age"></div>
     <div class="mon-stats">
       ${stat('Packets', formatNumber(d.packet_count))}
-      ${stat('RSSI', `${d.avg_rssi.toFixed(0)} dBm`, levelClass(d.avg_rssi, -90, -105))}
+      ${stat('RSSI', `${d.avg_rssi.toFixed(0)} dBm`, rssiClass(d.avg_rssi))}
       ${d.loss_percent > 0 ? stat('Loss', `${d.loss_percent.toFixed(0)}%`, d.loss_percent > 20 ? 'bad' : d.loss_percent > 5 ? 'medium' : 'good') : ''}
     </div>`,
   colors: [[0, [120, 230, 160]], [3 * HOUR, [220, 230, 77]], [6 * HOUR, [222, 0, 77]], [2 * DAY, [136, 136, 136]], [3 * DAY, [51, 51, 51]]],
 } : {
   id: g => g.gateway_id,
   name: g => g.alias || g.name || g.gateway_id,
-  text: g => [g.alias, g.name, g.gateway_id, g.group_name],
+  text: gatewayTexts,
   link: g => linkTo('./', { gw: g.gateway_id }),
   html: g => `
     ${line('mon-alias', kind.name(g))}
@@ -111,13 +111,8 @@ const SORTS = {
 };
 
 function showCards() {
-  // 'a b|c': a and b, or c
-  const searches = view.q.toLowerCase().split('|').map(part => part.split(/\s+/).filter(Boolean)).filter(words => words.length > 0);
-  const found = item => {
-    const text = kind.text(item).join(' ').toLowerCase();
-    return searches.length === 0 || searches.some(words => words.every(word => text.includes(word)));
-  };
-  const all = items.filter(item => (isDevices || inGroup(item)) && found(item)).sort(SORTS[view.sort] ?? SORTS.seen);
+  const found = finder(view.q);
+  const all = items.filter(item => (isDevices || inGroup(item)) && found(kind.text(item))).sort(SORTS[view.sort] ?? SORTS.seen);
   const shown = all.slice(0, MAX_SHOWN);
 
   const ids = new Set(shown.map(kind.id));
@@ -186,7 +181,7 @@ function changed() {
 }
 
 initTimeButtons(reload);
-initModeSelect(changed);
+if (isDevices) initModeSelect(changed);
 initGroupSelect(changed);
 initSearch('search-input', 'q', showCards);
 initReset(changed);

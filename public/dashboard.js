@@ -10,7 +10,7 @@ const put = (id, html) => { document.getElementById(id).innerHTML = html; };
 
 function showGateways() {
   const selected = selectedGateway();
-  showGatewayTabs();
+  showGatewayTabs(view.search);
   document.getElementById('gateway-info-panel').classList.toggle('hidden', !selected);
   if (selected) {
     put('gateway-info-id', escapeHtml(selected.gateway_id));
@@ -198,7 +198,6 @@ function showDevices() {
   put('device-list', found.slice(0, MAX_SHOWN).map(chirpstack ? chirpstackRow : gatewayRow).join('') + (more && emptyHtml(more))
     || emptyHtml(chirpstack
       ? 'No ChirpStack devices found. Publish to <code>application/+/device/+/event/up</code> to see data here.' : 'No devices'));
-  showSummary(found);
 }
 
 function gatewayRow(d) {
@@ -222,31 +221,6 @@ function chirpstackRow(d) {
     <span class="device-packets">${formatNumber(d.packet_count)} pkts</span>`, `
     <span class="text-white/40 text-xs">${escapeHtml(d.operator)}</span>
     <span class="device-lastseen">${formatAge(d.last_seen)}</span>`);
-}
-
-// Not shown for now (see index.html)
-function showSummary(devices) {
-  const count = test => devices.filter(test).length;
-  const mine = count(d => isMyDevice(d.dev_addr));
-  const section = (title, rows) => `
-    <div class="summary-section">
-      <div class="summary-title">${title}</div>${rows.map(([label, value, color = '']) => `
-      <div class="summary-row">
-        <span class="${color}">${label}</span>
-        <span class="${color} font-bold">${value}</span>
-      </div>`).join('')}
-    </div>`;
-  put('breakdown-summary', section('Ownership', [
-    ['Mine', mine, 'text-blue-400'],
-    ['Unknown', devices.length - mine, 'text-gray-400'],
-  ]) + section('Activity', [
-    ['High (100+)', count(d => d.packet_count >= 100), 'text-green-400'],
-    ['Med (10-99)', count(d => d.packet_count >= 10 && d.packet_count < 100), 'text-yellow-400'],
-    ['Low (&lt;10)', count(d => d.packet_count < 10), 'text-gray-500'],
-  ]) + section('Totals', [
-    ['Devices', devices.length],
-    ['Packets', formatNumber(devices.reduce((sum, d) => sum + d.packet_count, 0))],
-  ]));
 }
 
 // ---- Loading ----
@@ -282,7 +256,7 @@ function changed() {
 initTimeButtons(reload);
 initModeSelect(reload);
 initRssiRange(loadDevices);
-initSearch('search-input', 'search', () => {});     // for the Packets page
+initSearch('search-input', 'search', () => showGatewayTabs(view.search));     // the Packets page takes it too
 initSearch('device-search', 'device_search', showDevices);
 initGroupSelect(changed);
 initGatewayTabs(changed);

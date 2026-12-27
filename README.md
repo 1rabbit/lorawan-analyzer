@@ -110,7 +110,7 @@ AUTH_USERS=alice:her-password,bob:his-password
 
 ### ChirpStack Devices
 
-The **DevAddr** dropdown, on every page, has a **ChirpStack Devices** option. When selected, the pages switch from the packets of the gateways to the application-level MQTT stream: the devices ChirpStack knows, with their names and their applications instead of raw DevAddr labels.
+The **DevAddr** dropdown of the Dashboard, Devices and Packets pages has a **ChirpStack Devices** option. When selected, the pages switch from the packets of the gateways to the application-level MQTT stream: the devices ChirpStack knows, with their names and their applications instead of raw DevAddr labels.
 
 The option appears once ChirpStack has sent an event, so the analyzer must be connected to the same MQTT broker as ChirpStack (the default setup). No extra config is needed.
 
